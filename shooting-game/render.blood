@@ -1,0 +1,526 @@
+namespace shooter
+
+// Turns the state into clip-space triangles: x, y, z, w, r, g, b, a.
+// Draw order is opaque world, translucent effects, then the HUD (hud.blood).
+
+priv const STRIDE_F32: u64 = 8
+priv const NEAR: f32 = 0.05
+priv const FAR: f32 = 250.0
+priv const TILE: f32 = 2.5
+priv const FACE_CELL: f32 = 4.0
+priv const AMBIENT: f32 = 0.52
+priv const SUN: f32 = 0.55
+priv const DISC_SIDES: u64 = 24
+priv const BOARD_HALF: f32 = 0.025
+priv const AIM_PITCH_LIMIT: f32 = 0.8
+
+/// One output vertex.
+@derive(Copy)
+priv struct Vert {
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+/// Write position and the view used to project world points.
+priv struct Pen {
+    at: u64 // floats written
+    eye: V3
+    right: V3
+    up: V3
+    fwd: V3
+    sx: f32
+    sy: f32
+    aspect: f32
+}
+
+priv fn pen_of(cam: Camera, aspect: f32) -> Pen {
+    let shape: f32 = if aspect > 0.0 { aspect } else { 1.0 }
+    let focal = 1.0 / std.f32.tan(cam.fov * 0.5)
+    Pen {
+        at: 0,
+        eye: cam.pos,
+        right: cam.right,
+        up: cam.up,
+        fwd: cam.forward,
+        sx: focal / shape,
+        sy: focal,
+        aspect: shape,
+    }
+}
+
+priv fn put(mut pen: Pen, mut out: [f32], v: Vert) {
+    let i = pen.at
+    out[i] = v.x
+    out[i + 1] = v.y
+    out[i + 2] = v.z
+    out[i + 3] = v.w
+    out[i + 4] = v.r
+    out[i + 5] = v.g
+    out[i + 6] = v.b
+    out[i + 7] = v.a
+    pen.at = i + STRIDE_F32
+}
+
+/// Writes one triangle, or drops all of it when the buffer is full.
+priv fn emit(mut pen: Pen, mut out: [f32], a: Vert, b: Vert, c: Vert) {
+    if pen.at + 3 * STRIDE_F32 > out.len() { return }
+    put(mut pen, mut out, a)
+    put(mut pen, mut out, b)
+    put(mut pen, mut out, c)
+}
+
+/// Perspective projection; w is view depth, so the GPU does the clipping.
+priv fn project(pen: Pen, p: V3, color: V3, alpha: f32) -> Vert {
+    let d = sub(p, pen.eye)
+    let w = dot(d, pen.fwd)
+    Vert {
+        x: dot(d, pen.right) * pen.sx,
+        y: dot(d, pen.up) * pen.sy,
+        z: (w * (FAR + NEAR) - 2.0 * FAR * NEAR) / (FAR - NEAR),
+        w,
+        r: color.x,
+        g: color.y,
+        b: color.z,
+        a: alpha,
+    }
+}
+
+priv fn sky() -> V3 { v3(0.62, 0.72, 0.82) }
+
+priv fn white() -> V3 { v3(1.0, 1.0, 1.0) }
+
+priv fn fogged(pen: Pen, p: V3, color: V3) -> V3 {
+    let d = length(sub(p, pen.eye)) / 60.0
+    lerp(color, sky(), 1.0 - std.f32.exp(0.0 - d * d))
+}
+
+/// Flat directional light plus ambient for a face with unit normal `n`.
+priv fn lit(color: V3, n: V3) -> V3 {
+    let sun = normalize(v3(0.35, 0.8, 0.5))
+    scale(color, AMBIENT + SUN * std.f32.max(dot(n, sun), 0.0))
+}
+
+/// Opaque world triangle with per-vertex fog.
+priv fn tri(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, color: V3) {
+    let va = project(pen, a, fogged(pen, a, color), 1.0)
+    let vb = project(pen, b, fogged(pen, b, color), 1.0)
+    let vc = project(pen, c, fogged(pen, c, color), 1.0)
+    emit(mut pen, mut out, va, vb, vc)
+}
+
+priv fn quad(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, d: V3, color: V3) {
+    tri(mut pen, mut out, a, b, c, color)
+    tri(mut pen, mut out, a, c, d, color)
+}
+
+priv fn cells(len: f32) -> u64 {
+    clampf(std.f32.ceil(len / FACE_CELL), 1.0, 32.0).to_u32_sat().to_u64()
+}
+
+/// A rectangle given by centre and half edges, split so fog looks right.
+priv fn face(mut pen: Pen, mut out: [f32], centre: V3, u: V3, v: V3, color: V3) {
+    let nu = cells(2.0 * length(u))
+    let nv = cells(2.0 * length(v))
+    let du = scale(u, 2.0 / nu.to_f32())
+    let dv = scale(v, 2.0 / nv.to_f32())
+    let corner = sub(sub(centre, u), v)
+    for i in 0..nu {
+        for j in 0..nv {
+            let p = add(corner, add(scale(du, i.to_f32()), scale(dv, j.to_f32())))
+            let q = add(p, du)
+            quad(mut pen, mut out, p, q, add(q, dv), add(p, dv), color)
+        }
+    }
+}
+
+/// One side of a box, skipped when it faces away from the camera.
+priv fn side(mut pen: Pen, mut out: [f32], centre: V3, half: V3, u: V3, v: V3, color: V3, top: V3) {
+    let mid = add(centre, half)
+    let n = normalize(half)
+    if dot(n, sub(pen.eye, mid)) <= 0.0 { return }
+    let base = if n.y > 0.7 { top } else { color }
+    face(mut pen, mut out, mid, u, v, lit(base, n))
+}
+
+/// A lit box from its centre and three perpendicular half axes.
+priv fn cuboid(mut pen: Pen, mut out: [f32], c: V3, ax: V3, ay: V3, az: V3, color: V3, top: V3) {
+    side(mut pen, mut out, c, ax, ay, az, color, top)
+    side(mut pen, mut out, c, scale(ax, -1.0), ay, az, color, top)
+    side(mut pen, mut out, c, ay, ax, az, color, top)
+    side(mut pen, mut out, c, scale(ay, -1.0), ax, az, color, top)
+    side(mut pen, mut out, c, az, ax, ay, color, top)
+    side(mut pen, mut out, c, scale(az, -1.0), ax, ay, color, top)
+}
+
+priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
+    let count = std.f32.ceil(2.0 * ARENA / TILE).to_u32_sat().to_u64()
+    let size = 2.0 * ARENA / count.to_f32()
+    let dark = lit(v3(0.40, 0.41, 0.38), v3(0.0, 1.0, 0.0))
+    let light = lit(v3(0.46, 0.47, 0.43), v3(0.0, 1.0, 0.0))
+    for i in 0..count {
+        for j in 0..count {
+            let x = i.to_f32() * size - ARENA
+            let z = j.to_f32() * size - ARENA
+            let color = if (i + j) % 2 == 0 { dark } else { light }
+            quad(
+                mut pen,
+                mut out,
+                v3(x, 0.0, z),
+                v3(x + size, 0.0, z),
+                v3(x + size, 0.0, z + size),
+                v3(x, 0.0, z + size),
+                color,
+            )
+        }
+    }
+}
+
+priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
+    for b in solids {
+        let half = scale(sub(b.max, b.min), 0.5)
+        cuboid(
+            mut pen,
+            mut out,
+            add(b.min, half),
+            v3(half.x, 0.0, 0.0),
+            v3(0.0, half.y, 0.0),
+            v3(0.0, 0.0, half.z),
+            b.color,
+            scale(b.color, 1.12),
+        )
+    }
+}
+
+/// Point `i` of a circle of `radius` around `centre` in the plane of `u`, `v`.
+priv fn rim(centre: V3, u: V3, v: V3, radius: f32, i: u64) -> V3 {
+    let a = std.f32.TAU * i.to_f32() / DISC_SIDES.to_f32()
+    add(centre, add(scale(u, radius * std.f32.cos(a)), scale(v, radius * std.f32.sin(a))))
+}
+
+/// A flat ring (a disc when `inner` is 0).
+priv fn ring(mut pen: Pen, mut out: [f32], c: V3, u: V3, v: V3, inner: f32, outer: f32, color: V3) {
+    for i in 0..DISC_SIDES {
+        let a = rim(c, u, v, outer, i)
+        let b = rim(c, u, v, outer, i + 1)
+        if inner <= 0.0 {
+            tri(mut pen, mut out, c, a, b, color)
+        } else {
+            quad(mut pen, mut out, rim(c, u, v, inner, i), a, b, rim(c, u, v, inner, i + 1), color)
+        }
+    }
+}
+
+/// How far a board has tipped over: upright 0, flat PI/2.
+priv fn tip_angle(down_t: f32) -> f32 {
+    if down_t <= 0.0 { return 0.0 }
+    let falling = (2.5 - down_t) / 0.25
+    let rising = down_t / 0.3
+    clampf(std.f32.min(falling, rising), 0.0, 1.0) * std.f32.PI * 0.5
+}
+
+/// A target board hinged at the top of its post.
+priv fn draw_board(mut pen: Pen, mut out: [f32], t: Target) {
+    let wood = v3(0.40, 0.30, 0.20)
+    let hinge = sub(t.pos, v3(0.0, t.radius, 0.0))
+    let height = std.f32.max(hinge.y, 0.0)
+    cuboid(
+        mut pen,
+        mut out,
+        v3(hinge.x, height * 0.5, hinge.z),
+        v3(0.05, 0.0, 0.0),
+        v3(0.0, height * 0.5, 0.0),
+        v3(0.0, 0.0, 0.05),
+        wood,
+        wood,
+    )
+
+    let angle = tip_angle(t.down_t)
+    let x = v3(1.0, 0.0, 0.0)
+    let u = v3(0.0, std.f32.cos(angle), 0.0 - std.f32.sin(angle))
+    let n = v3(0.0, std.f32.sin(angle), std.f32.cos(angle))
+    let centre = add(hinge, scale(u, t.radius))
+    let flash: f32 = if t.flash_t > 0.0 { 0.85 } else { 0.0 }
+    let red = lerp(lit(v3(0.85, 0.12, 0.10), n), white(), flash)
+    let pale = lerp(lit(v3(0.95, 0.94, 0.90), n), white(), flash)
+    let gold = lerp(lit(v3(1.0, 0.82, 0.08), n), white(), flash)
+
+    let front = add(centre, scale(n, BOARD_HALF))
+    let r = t.radius
+    ring(mut pen, mut out, front, x, u, 0.0, 0.18, gold)
+    ring(mut pen, mut out, front, x, u, 0.18, 0.18 + (r - 0.18) / 3.0, red)
+    ring(mut pen, mut out, front, x, u, 0.18 + (r - 0.18) / 3.0, r - (r - 0.18) / 3.0, pale)
+    ring(mut pen, mut out, front, x, u, r - (r - 0.18) / 3.0, r, red)
+
+    let back = sub(centre, scale(n, BOARD_HALF))
+    ring(mut pen, mut out, back, x, u, 0.0, r, lerp(lit(wood, scale(n, -1.0)), white(), flash))
+    let edge = scale(wood, 0.7)
+    for i in 0..DISC_SIDES {
+        quad(
+            mut pen,
+            mut out,
+            rim(front, x, u, r, i),
+            rim(back, x, u, r, i),
+            rim(back, x, u, r, i + 1),
+            rim(front, x, u, r, i + 1),
+            edge,
+        )
+    }
+}
+
+/// Unit sphere point; `lat` runs 0..8 from the bottom, `lon` 0..12 around.
+priv fn globe(lat: u64, lon: u64) -> V3 {
+    let a = std.f32.PI * (lat.to_f32() / 8.0 - 0.5)
+    let b = std.f32.TAU * lon.to_f32() / 12.0
+    v3(std.f32.cos(a) * std.f32.cos(b), std.f32.sin(a), std.f32.cos(a) * std.f32.sin(b))
+}
+
+priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
+    if t.down_t > 0.0 { return }
+    let flash: f32 = if t.flash_t > 0.0 { 0.85 } else { 0.0 }
+    let cyan = v3(0.15, 0.85, 0.95)
+    for i in 0..8 {
+        for j in 0..12 {
+            let a = globe(i, j)
+            let b = globe(i, j + 1)
+            let c = globe(i + 1, j + 1)
+            let d = globe(i + 1, j)
+            let n = normalize(add(add(a, b), add(c, d)))
+            if dot(n, sub(pen.eye, add(t.pos, scale(n, t.radius)))) <= 0.0 { continue }
+            let color = lerp(lit(cyan, n), white(), flash)
+            quad(
+                mut pen,
+                mut out,
+                add(t.pos, scale(a, t.radius)),
+                add(t.pos, scale(b, t.radius)),
+                add(t.pos, scale(c, t.radius)),
+                add(t.pos, scale(d, t.radius)),
+                color,
+            )
+        }
+    }
+}
+
+priv fn draw_targets(mut pen: Pen, mut out: [f32], targets: Vec<Target>) {
+    for t in targets {
+        if t.kind == 0 {
+            draw_board(mut pen, mut out, t)
+        } else {
+            draw_orb(mut pen, mut out, t)
+        }
+    }
+}
+
+/// A box stretched from `from` to `to` with a square cross-section.
+priv fn limb(mut pen: Pen, mut out: [f32], from: V3, to: V3, half: f32, color: V3) {
+    let along = scale(sub(to, from), 0.5)
+    let dir = normalize(along)
+    let hint = if std.f32.abs(dir.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let ax = normalize(cross(dir, hint))
+    let az = cross(ax, dir)
+    cuboid(mut pen, mut out, add(from, along), scale(ax, half), along, scale(az, half), color, color)
+}
+
+/// A box in the player's frame: offsets and half sizes are right, up, forward.
+priv fn part(mut pen: Pen, mut out: [f32], p: Player, at: V3, half: V3, color: V3) {
+    let r = right_of(p.body_yaw)
+    let f = forward_of(p.body_yaw, 0.0)
+    let c = add(add(p.pos, scale(r, at.x)), add(v3(0.0, at.y, 0.0), scale(f, at.z)))
+    cuboid(
+        mut pen,
+        mut out,
+        c,
+        scale(r, half.x),
+        v3(0.0, half.y, 0.0),
+        scale(f, half.z),
+        color,
+        scale(color, 1.1),
+    )
+}
+
+/// A leg and shoe swung `angle` radians forward from the hip.
+priv fn leg(mut pen: Pen, mut out: [f32], p: Player, x: f32, angle: f32) {
+    let r = right_of(p.body_yaw)
+    let f = forward_of(p.body_yaw, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    let down = sub(scale(f, std.f32.sin(angle)), scale(up, std.f32.cos(angle)))
+    let front = add(scale(f, std.f32.cos(angle)), scale(up, std.f32.sin(angle)))
+    let hip = add(add(p.pos, scale(r, x)), v3(0.0, 0.92, 0.0))
+    let trousers = v3(0.20, 0.23, 0.32)
+    cuboid(
+        mut pen,
+        mut out,
+        add(hip, scale(down, 0.41)),
+        scale(r, 0.1),
+        scale(down, -0.41),
+        scale(front, 0.11),
+        trousers,
+        trousers,
+    )
+    let boot = v3(0.12, 0.10, 0.09)
+    cuboid(
+        mut pen,
+        mut out,
+        add(add(hip, scale(down, 0.86)), scale(front, 0.04)),
+        scale(r, 0.11),
+        scale(down, -0.06),
+        scale(front, 0.16),
+        boot,
+        boot,
+    )
+}
+
+/// Barrel direction: level, or following the view while aiming or firing.
+priv fn rifle_dir(s: State) -> V3 {
+    let firing = s.weapon.trigger_was || s.weapon.flash_t > 0.0
+    let follow: f32 = if firing { 1.0 } else { s.cam.aim_t }
+    let pitch = clampf(s.cam.pitch * follow, 0.0 - AIM_PITCH_LIMIT, AIM_PITCH_LIMIT)
+    forward_of(s.player.body_yaw, pitch)
+}
+
+/// Rifle pivoting on the muzzle, with both arms holding it.
+priv fn draw_arms(mut pen: Pen, mut out: [f32], s: State) {
+    let r = right_of(s.player.body_yaw)
+    let dir = rifle_dir(s)
+    let tip = muzzle_pos(s)
+    let grip = sub(tip, scale(dir, 0.5))
+    let hold = sub(tip, scale(dir, 0.24))
+    let jacket = v3(0.62, 0.30, 0.14)
+    let skin = v3(0.86, 0.66, 0.50)
+    let metal = v3(0.13, 0.14, 0.16)
+    let shoulder_r = add(add(s.player.pos, v3(0.0, 1.42, 0.0)), scale(r, 0.29))
+    let shoulder_l = add(add(s.player.pos, v3(0.0, 1.42, 0.0)), scale(r, -0.29))
+    limb(mut pen, mut out, shoulder_r, grip, 0.07, jacket)
+    limb(mut pen, mut out, shoulder_l, sub(hold, scale(r, 0.07)), 0.07, jacket)
+    limb(mut pen, mut out, sub(tip, scale(dir, 0.75)), sub(tip, scale(dir, 0.22)), 0.045, metal)
+    limb(mut pen, mut out, sub(tip, scale(dir, 0.22)), tip, 0.022, metal)
+    let mag = sub(tip, scale(dir, 0.38))
+    limb(mut pen, mut out, mag, sub(mag, v3(0.0, 0.17, 0.0)), 0.03, metal)
+    limb(mut pen, mut out, sub(grip, scale(dir, 0.05)), add(grip, scale(dir, 0.05)), 0.065, skin)
+    limb(mut pen, mut out, sub(hold, scale(dir, 0.05)), add(hold, scale(dir, 0.05)), 0.06, skin)
+}
+
+priv fn draw_player(mut pen: Pen, mut out: [f32], s: State) {
+    let p = s.player
+    let swing: f32 = if p.speed > 0.2 { 0.6 * std.f32.sin(p.walk_phase) } else { 0.0 }
+    leg(mut pen, mut out, p, 0.12, swing)
+    leg(mut pen, mut out, p, -0.12, 0.0 - swing)
+    let jacket = v3(0.62, 0.30, 0.14)
+    let skin = v3(0.86, 0.66, 0.50)
+    let pack = v3(0.25, 0.29, 0.20)
+    let hair = v3(0.22, 0.14, 0.09)
+    let belt = v3(0.12, 0.10, 0.09)
+    part(mut pen, mut out, p, v3(0.0, 0.94, 0.0), v3(0.22, 0.05, 0.135), belt)
+    part(mut pen, mut out, p, v3(0.0, 1.245, 0.0), v3(0.24, 0.255, 0.13), jacket)
+    part(mut pen, mut out, p, v3(0.0, 1.25, -0.19), v3(0.15, 0.18, 0.07), pack)
+    part(mut pen, mut out, p, v3(0.0, 1.53, 0.0), v3(0.07, 0.035, 0.07), skin)
+    part(mut pen, mut out, p, v3(0.0, 1.67, 0.0), v3(0.13, 0.115, 0.13), skin)
+    part(mut pen, mut out, p, v3(0.0, 1.805, -0.01), v3(0.14, 0.03, 0.145), hair)
+    draw_arms(mut pen, mut out, s)
+}
+
+/// Height of the floor or highest solid top directly below `p`.
+priv fn ground_under(solids: Vec<Solid>, p: V3) -> f32 {
+    let top: f32 = 0.0
+    for b in solids {
+        if p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z { continue }
+        if b.max.y <= p.y + 0.01 { top = std.f32.max(top, b.max.y) }
+    }
+    top
+}
+
+/// A soft dark disc on whatever is below `p`, fainter the higher `p` is.
+priv fn shadow(mut pen: Pen, mut out: [f32], solids: Vec<Solid>, p: V3, radius: f32) {
+    let ground = ground_under(solids, p)
+    let fade = clampf(1.0 - (p.y - ground) / 6.0, 0.25, 1.0)
+    let centre = v3(p.x, ground + 0.015, p.z)
+    let black = v3(0.0, 0.0, 0.0)
+    let x = v3(1.0, 0.0, 0.0)
+    let z = v3(0.0, 0.0, 1.0)
+    for i in 0..DISC_SIDES {
+        let a = project(pen, centre, black, 0.55 * fade)
+        let b = project(pen, rim(centre, x, z, radius, i), black, 0.0)
+        let c = project(pen, rim(centre, x, z, radius, i + 1), black, 0.0)
+        emit(mut pen, mut out, a, b, c)
+    }
+}
+
+priv fn draw_shadows(mut pen: Pen, mut out: [f32], s: State) {
+    shadow(mut pen, mut out, s.solids, s.player.pos, 0.6)
+    for t in s.targets {
+        if t.kind == 1 && t.down_t > 0.0 { continue }
+        shadow(mut pen, mut out, s.solids, t.pos, t.radius * 1.1)
+    }
+}
+
+priv fn draw_tracers(mut pen: Pen, mut out: [f32], tracers: Vec<Tracer>) {
+    let color = v3(1.0, 0.93, 0.35)
+    for t in tracers {
+        let across = scale(normalize(cross(sub(t.b, t.a), sub(pen.eye, t.a))), 0.012)
+        let alpha = clampf(t.life / 0.07, 0.0, 1.0)
+        let a = project(pen, add(t.a, across), color, alpha)
+        let b = project(pen, sub(t.a, across), color, alpha)
+        let c = project(pen, sub(t.b, across), color, alpha * 0.6)
+        let d = project(pen, add(t.b, across), color, alpha * 0.6)
+        emit(mut pen, mut out, a, b, c)
+        emit(mut pen, mut out, a, c, d)
+    }
+}
+
+priv fn draw_sparks(mut pen: Pen, mut out: [f32], sparks: Vec<Spark>) {
+    let x = scale(pen.right, 0.025)
+    let y = scale(pen.up, 0.025)
+    for p in sparks {
+        let color = lerp(p.color, v3(1.0, 0.9, 0.5), 0.45)
+        let alpha = clampf(p.life * 5.0, 0.0, 1.0)
+        let a = project(pen, sub(p.pos, x), color, alpha)
+        let b = project(pen, sub(p.pos, y), color, alpha)
+        let c = project(pen, add(p.pos, x), color, alpha)
+        let d = project(pen, add(p.pos, y), color, alpha)
+        emit(mut pen, mut out, a, b, c)
+        emit(mut pen, mut out, a, c, d)
+    }
+}
+
+/// A camera-facing star at the muzzle.
+priv fn draw_flash(mut pen: Pen, mut out: [f32], s: State) {
+    if s.weapon.flash_t <= 0.0 { return }
+    let centre = add(muzzle_pos(s), scale(rifle_dir(s), 0.04))
+    let core = v3(1.0, 0.97, 0.75)
+    let fringe = v3(1.0, 0.55, 0.1)
+    let turn = s.time * 37.0
+    for i in 0..7 {
+        let a = turn + std.f32.TAU * i.to_f32() / 7.0
+        let reach: f32 = if i % 2 == 0 { 0.2 } else { 0.12 }
+        let out_dir = add(scale(pen.right, std.f32.cos(a)), scale(pen.up, std.f32.sin(a)))
+        let wing = add(scale(pen.right, 0.0 - std.f32.sin(a)), scale(pen.up, std.f32.cos(a)))
+        let tip = project(pen, add(centre, scale(out_dir, reach)), fringe, 0.1)
+        let left = project(pen, add(centre, scale(wing, 0.04)), core, 0.95)
+        let right = project(pen, sub(centre, scale(wing, 0.04)), core, 0.95)
+        emit(mut pen, mut out, left, tip, right)
+    }
+}
+
+/// Writes the frame into `out` (8 f32 per vertex) and returns the vertex count.
+/// Whole triangles are dropped once `out` is full.
+pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
+    let pen = pen_of(s.cam, aspect)
+
+    draw_floor(mut pen, mut out)
+    draw_solids(mut pen, mut out, s.solids)
+    draw_targets(mut pen, mut out, s.targets)
+    draw_player(mut pen, mut out, s)
+
+    draw_shadows(mut pen, mut out, s)
+    draw_tracers(mut pen, mut out, s.tracers)
+    draw_sparks(mut pen, mut out, s.sparks)
+    draw_flash(mut pen, mut out, s)
+
+    draw_hud(mut pen, mut out, s)
+    (pen.at / STRIDE_F32).to_u32()
+}

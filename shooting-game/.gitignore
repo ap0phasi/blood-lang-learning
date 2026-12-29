@@ -1,0 +1,7 @@
+# Build intermediates. play.html is committed so the game runs without Blood.
+/build/
+*.wasm
+*.o
+*.obj
+*.exe
+*.pdb

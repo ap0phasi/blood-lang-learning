@@ -1,0 +1,84 @@
+namespace shooter
+
+// Vector, interpolation, random and ray helpers.
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+pub fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+pub fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+pub fn scale(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+
+pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+pub fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+
+/// Unit vector along `a`, or zero when `a` is (nearly) zero.
+pub fn normalize(a: V3) -> V3 {
+    let n = length(a)
+    if n < 0.000001 { v3(0.0, 0.0, 0.0) } else { scale(a, 1.0 / n) }
+}
+
+pub fn lerp(a: V3, b: V3, t: f32) -> V3 { add(a, scale(sub(b, a), t)) }
+
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Frame-rate independent exponential smoothing of `cur` toward `target`.
+pub fn approach(cur: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    cur + (target - cur) * (1.0 - std.f32.exp(0.0 - rate * dt))
+}
+
+pub fn forward_of(yaw: f32, pitch: f32) -> V3 {
+    let cp = std.f32.cos(pitch)
+    v3(std.f32.sin(yaw) * cp, std.f32.sin(pitch), 0.0 - std.f32.cos(yaw) * cp)
+}
+
+pub fn right_of(yaw: f32) -> V3 { v3(std.f32.cos(yaw), 0.0, std.f32.sin(yaw)) }
+
+/// Advances `seed` (xorshift64) and returns a value in [0, 1).
+pub fn rand01(mut seed: u64) -> f32 {
+    if seed == 0 { seed = 0x9E37_79B9_7F4A_7C15 }
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    (seed >> 40).to_f32() / 16_777_216.0
+}
+
+/// Narrows the ray interval `span` (near, far) by one axis slab.
+priv fn slab(span: (f32, f32), o: f32, d: f32, lo: f32, hi: f32) -> (f32, f32) {
+    if std.f32.abs(d) < 0.00000001 {
+        if o < lo || o > hi { return (1.0, 0.0) }
+        return span
+    }
+    let a = (lo - o) / d
+    let b = (hi - o) / d
+    (std.f32.max(span.0, std.f32.min(a, b)), std.f32.min(span.1, std.f32.max(a, b)))
+}
+
+/// Distance along the unit `dir` to the box; 0 when `origin` is inside it.
+pub fn ray_box(origin: V3, dir: V3, min: V3, max: V3) -> Option<f32> {
+    let sx = slab((0.0, std.f32.MAX), origin.x, dir.x, min.x, max.x)
+    let sy = slab(sx, origin.y, dir.y, min.y, max.y)
+    let sz = slab(sy, origin.z, dir.z, min.z, max.z)
+    if sz.0 > sz.1 { .None } else { .Some(sz.0) }
+}
+
+/// Distance along the unit `dir` to the sphere; 0 when `origin` is inside it.
+pub fn ray_sphere(origin: V3, dir: V3, centre: V3, radius: f32) -> Option<f32> {
+    let oc = sub(origin, centre)
+    let b = dot(oc, dir)
+    let disc = b * b - (dot(oc, oc) - radius * radius)
+    if disc < 0.0 { return .None }
+    let root = std.f32.sqrt(disc)
+    if root - b < 0.0 { return .None }
+    .Some(std.f32.max(0.0 - b - root, 0.0))
+}

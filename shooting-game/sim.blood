@@ -1,0 +1,16 @@
+namespace shooter
+
+// One simulation frame.
+
+pub fn step(mut s: State, input: Input) {
+    let frame = input
+    frame.dt = clampf(input.dt, 0.0, 0.05)
+    s.events = 0
+    s.time += frame.dt
+    update_look(mut s, frame)
+    update_player(mut s, frame)
+    update_camera(mut s, frame)
+    update_targets(mut s, frame.dt)
+    update_weapon(mut s, frame)
+    update_effects(mut s, frame.dt)
+}

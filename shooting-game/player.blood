@@ -1,0 +1,199 @@
+namespace shooter
+
+// Look, movement and the over-the-shoulder camera.
+
+priv const HIP_FOV: f32 = 1.05
+priv const AIM_FOV: f32 = 0.68
+priv const SPRINT_FOV: f32 = 0.08
+priv const HIP_SENS: f32 = 0.0022
+priv const PITCH_LIMIT: f32 = 1.2
+priv const WALK_SPEED: f32 = 4.2
+priv const SPRINT_SPEED: f32 = 7.0
+priv const AIM_SPEED: f32 = 2.4
+priv const GRAVITY: f32 = 14.0
+priv const JUMP_SPEED: f32 = 5.2
+priv const BODY_RADIUS: f32 = 0.35
+priv const BODY_HEIGHT: f32 = 1.8
+priv const AIM_TIME: f32 = 0.18
+priv const CAM_MARGIN: f32 = 0.2
+priv const STRIDE: f32 = 4.0 // walk_phase radians per metre
+priv const MAX_DT: f32 = 0.05
+
+/// Wraps an angle into [-PI, PI).
+priv fn wrap_angle(a: f32) -> f32 {
+    std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI
+}
+
+/// Smoothly turns `cur` toward `target` the short way round.
+priv fn turn_toward(cur: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    wrap_angle(approach(cur, cur + wrap_angle(target - cur), rate, dt))
+}
+
+priv fn sprinting(input: Input) -> bool {
+    input.sprint && input.move_z > 0.0 && !input.aim && !input.fire
+}
+
+pub fn update_look(mut s: State, input: Input) {
+    // The sprint FOV kick must not raise sensitivity, hence the min.
+    let fov = std.f32.min(s.cam.fov, HIP_FOV)
+    let sens = HIP_SENS * std.f32.tan(fov * 0.5) / std.f32.tan(HIP_FOV * 0.5)
+    s.cam.yaw = wrap_angle(s.cam.yaw + input.mouse_dx * sens)
+    s.cam.pitch = clampf(s.cam.pitch - input.mouse_dy * sens, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+}
+
+/// Half-width along one axis of the body circle's overlap with a box, given
+/// its offset on the other axis; 0 when they cannot touch.
+priv fn reach(c: f32, lo: f32, hi: f32) -> f32 {
+    let d = c - clampf(c, lo, hi)
+    let sq = BODY_RADIUS * BODY_RADIUS - d * d
+    if sq > 0.0 { std.f32.sqrt(sq) } else { 0.0 }
+}
+
+priv fn blocks_height(solid: Solid, y: f32) -> bool {
+    y < solid.max.y - 0.01 && y + BODY_HEIGHT > solid.min.y
+}
+
+/// New X after moving by `dx`, stopped at any solid in the way.
+priv fn slide_x(solids: Vec<Solid>, p: V3, dx: f32) -> f32 {
+    let x = p.x + dx
+    for b in solids {
+        if !blocks_height(b, p.y) { continue }
+        let r = reach(p.z, b.min.z, b.max.z)
+        if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
+            if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
+            if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+        }
+    }
+    clampf(x, BODY_RADIUS - ARENA, ARENA - BODY_RADIUS)
+}
+
+/// New Z after moving by `dz`, stopped at any solid in the way.
+priv fn slide_z(solids: Vec<Solid>, p: V3, dz: f32) -> f32 {
+    let z = p.z + dz
+    for b in solids {
+        if !blocks_height(b, p.y) { continue }
+        let r = reach(p.x, b.min.x, b.max.x)
+        if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
+            if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
+            if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
+        }
+    }
+    clampf(z, BODY_RADIUS - ARENA, ARENA - BODY_RADIUS)
+}
+
+/// Height of the floor or highest solid top under the body, at or below `p.y`.
+priv fn support(solids: Vec<Solid>, p: V3) -> f32 {
+    let top: f32 = 0.0
+    for b in solids {
+        if b.max.y > p.y + 0.01 || b.max.y <= top { continue }
+        let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+        let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+        if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { top = b.max.y }
+    }
+    top
+}
+
+pub fn update_player(mut s: State, input: Input) {
+    let dt = clampf(input.dt, 0.0, MAX_DT)
+    if dt <= 0.0 { return }
+
+    let flat = forward_of(s.cam.yaw, 0.0)
+    let side = right_of(s.cam.yaw)
+    let wish = add(scale(flat, input.move_z), scale(side, input.move_x))
+    let amount = length(wish)
+    if amount > 1.0 { wish = scale(wish, 1.0 / amount) }
+    let top: f32 = if input.aim {
+        AIM_SPEED
+    } else if sprinting(input) {
+        SPRINT_SPEED
+    } else {
+        WALK_SPEED
+    }
+    let rate: f32 = if s.player.on_ground { 14.0 } else { 4.0 }
+    s.player.vel.x = approach(s.player.vel.x, wish.x * top, rate, dt)
+    s.player.vel.z = approach(s.player.vel.z, wish.z * top, rate, dt)
+
+    let old = s.player.pos
+    let next = old
+    next.x = slide_x(s.solids, next, s.player.vel.x * dt)
+    next.z = slide_z(s.solids, next, s.player.vel.z * dt)
+
+    if input.jump && s.player.on_ground {
+        s.player.vel_y = JUMP_SPEED
+        s.player.on_ground = false
+    }
+    let floor = support(s.solids, next)
+    let y = next.y + s.player.vel_y * dt - 0.5 * GRAVITY * dt * dt
+    s.player.vel_y = s.player.vel_y - GRAVITY * dt
+    if y <= floor && s.player.vel_y <= 0.0 {
+        next.y = floor
+        s.player.vel_y = 0.0
+        s.player.on_ground = true
+    } else {
+        next.y = y
+        s.player.on_ground = false
+    }
+    s.player.pos = next
+
+    // Keep only the velocity that was actually achieved.
+    let moved_x = next.x - old.x
+    let moved_z = next.z - old.z
+    if std.f32.abs(moved_x - s.player.vel.x * dt) > 0.0001 { s.player.vel.x = moved_x / dt }
+    if std.f32.abs(moved_z - s.player.vel.z * dt) > 0.0001 { s.player.vel.z = moved_z / dt }
+    let dist = std.f32.hypot(moved_x, moved_z)
+    s.player.speed = dist / dt
+    if s.player.on_ground {
+        s.player.walk_phase = std.f32.rem_euclid(s.player.walk_phase + dist * STRIDE, std.f32.TAU)
+    }
+
+    if input.aim || input.fire {
+        s.player.body_yaw = turn_toward(s.player.body_yaw, s.cam.yaw, 25.0, dt)
+    } else if amount > 0.01 {
+        let heading = std.f32.atan2(wish.x, 0.0 - wish.z)
+        s.player.body_yaw = turn_toward(s.player.body_yaw, heading, 10.0, dt)
+    }
+}
+
+priv fn aim_fov(aim_t: f32) -> f32 {
+    lerpf(HIP_FOV, AIM_FOV, std.f32.smoothstep(0.0, 1.0, aim_t))
+}
+
+/// Pulls `desired` toward `pivot` so the camera stays out of solids and floor.
+priv fn unobstructed(solids: Vec<Solid>, pivot: V3, desired: V3) -> V3 {
+    let offset = sub(desired, pivot)
+    let reach_len = length(offset)
+    let dir = normalize(offset)
+    let margin = v3(CAM_MARGIN, CAM_MARGIN, CAM_MARGIN)
+    let best = reach_len
+    for b in solids {
+        if ray_box(pivot, dir, sub(b.min, margin), add(b.max, margin)) is .Some(t) {
+            best = std.f32.min(best, t)
+        }
+    }
+    if dir.y < 0.0 { best = std.f32.min(best, std.f32.max((CAM_MARGIN - pivot.y) / dir.y, 0.0)) }
+    add(pivot, scale(dir, best))
+}
+
+pub fn update_camera(mut s: State, input: Input) {
+    let dt = clampf(input.dt, 0.0, MAX_DT)
+    // The smoothed sprint kick is whatever the last FOV had on top of the aim FOV.
+    let kick = clampf(s.cam.fov - aim_fov(s.cam.aim_t), 0.0, SPRINT_FOV)
+    let step = dt / AIM_TIME
+    let goal: f32 = if input.aim { 1.0 } else { 0.0 }
+    s.cam.aim_t = clampf(goal, s.cam.aim_t - step, s.cam.aim_t + step)
+    let t = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
+    let running = sprinting(input) && s.player.speed > WALK_SPEED + 0.3
+    let kick_goal: f32 = if running { SPRINT_FOV } else { 0.0 }
+    s.cam.fov = aim_fov(s.cam.aim_t) + approach(kick, kick_goal, 8.0, dt)
+
+    let yaw = s.cam.yaw + s.cam.recoil_yaw
+    let pitch = s.cam.pitch + s.cam.recoil_pitch
+    s.cam.forward = forward_of(yaw, pitch)
+    s.cam.right = right_of(yaw)
+    s.cam.up = cross(s.cam.right, s.cam.forward)
+
+    let pivot = add(s.player.pos, v3(0.0, 1.6, 0.0))
+    let shoulder = add(scale(s.cam.right, lerpf(0.75, 0.72, t)), scale(s.cam.up, lerpf(0.25, 0.2, t)))
+    let desired = sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
+    s.cam.pos = unobstructed(s.solids, pivot, desired)
+}

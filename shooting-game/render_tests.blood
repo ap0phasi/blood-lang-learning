@@ -1,0 +1,122 @@
+namespace shooter
+
+priv const HOST_FLOATS: u64 = 240_000
+
+priv fn assert_finite(data: [f32], count: u64) {
+    for i in 0..count {
+        assert std.f32.is_finite(data[i])
+    }
+}
+
+test "a point straight ahead projects to the screen centre" {
+    let s = new_state()
+    update_camera(mut s, render_idle())
+    let pen = pen_of(s.cam, 16.0 / 9.0)
+    let v = project(pen, add(s.cam.pos, scale(s.cam.forward, 10.0)), white(), 1.0)
+    assert std.f32.abs(v.w - 10.0) < 0.001
+    assert std.f32.abs(v.x / v.w) < 0.0001
+    assert std.f32.abs(v.y / v.w) < 0.0001
+    assert v.z / v.w > -1.0 && v.z / v.w < 1.0
+}
+
+test "depth maps the near and far planes and w goes negative behind" {
+    let pen = pen_of(new_state().cam, 1.0)
+    let near = project(pen, add(pen.eye, scale(pen.fwd, 0.05)), white(), 1.0)
+    let far = project(pen, add(pen.eye, scale(pen.fwd, 250.0)), white(), 1.0)
+    let behind = project(pen, sub(pen.eye, pen.fwd), white(), 1.0)
+    assert std.f32.abs(near.z / near.w + 1.0) < 0.001
+    assert std.f32.abs(far.z / far.w - 1.0) < 0.001
+    assert behind.w < 0.0
+}
+
+test "the initial frame is whole triangles within the host buffer" {
+    let s = new_state()
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let count = render(s, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    dbg(count)
+    assert count > 0
+    assert count % 3 == 0
+    assert count < 30_000
+    assert_finite(data.view_of(), count.to_u64() * 8)
+}
+
+test "a small buffer gets whole triangles and nothing past its end" {
+    let s = new_state()
+    let data: Vec<f32> = Vec.filled(1000, -7.0)
+    // 100 floats hold four triangles of 24.
+    let count = render(s, 1.5, mut data.items.slice_mut(0, 100))
+    assert count == 12
+    for i in 96..1000 {
+        assert data[i] == -7.0
+    }
+    assert render(s, 1.5, mut data.items.slice_mut(0, 0)) == 0
+    assert render(s, 1.5, mut data.items.slice_mut(0, 23)) == 0
+}
+
+test "firing and aiming frames stay finite with effects and markers" {
+    let s = new_state()
+    let input = render_idle()
+    input.fire = true
+    input.aim = true
+    input.move_z = 1.0
+    input.mouse_dy = -3.0
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    for _ in 0..90 {
+        step(mut s, input)
+        s.weapon.hit_t = 0.1
+        s.weapon.kill_t = 0.1
+        let count = render(s, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+        assert count % 3 == 0
+        assert count < 30_000
+        assert_finite(data.view_of(), count.to_u64() * 8)
+    }
+}
+
+test "the busiest frame stays under the host limit" {
+    let s = new_state()
+    for i in 0..s.targets.len() {
+        s.targets[i].down_t = if i < 6 { 1.0 } else { 0.0 }
+        s.targets[i].flash_t = 0.1
+    }
+    for _ in 0..200 {
+        s.sparks.push(Spark { pos: v3(0.0, 1.0, 10.0), vel: v3(0.0, 0.0, 0.0), life: 0.2, color: white() })
+    }
+    for _ in 0..8 {
+        s.tracers.push(Tracer { a: muzzle_pos(s), b: v3(0.0, 1.0, -30.0), life: 0.07 })
+    }
+    s.weapon.flash_t = 0.05
+    s.weapon.kill_t = 0.3
+    s.score = 4_294_967_295
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let count = render(s, 2.4, mut data.items.slice_mut(0, HOST_FLOATS))
+    dbg(count)
+    assert count < 30_000
+    assert_finite(data.view_of(), count.to_u64() * 8)
+}
+
+test "the crosshair gap follows the spread" {
+    assert std.f32.abs(crosshair_gap(0.05, 1.05) - std.f32.tan(0.05) / std.f32.tan(0.525)) < 0.00001
+    assert std.f32.abs(crosshair_gap(0.0, 1.05) - 0.012) < 0.00001
+}
+
+test "a dead board tips over and stands up again" {
+    assert tip_angle(0.0) == 0.0
+    assert tip_angle(1.5) > 1.5
+    assert tip_angle(0.15) > 0.5 && tip_angle(0.15) < 1.0
+}
+
+priv fn render_idle() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+    }
+}

@@ -1,0 +1,39 @@
+namespace shooter
+
+// Moving targets and short-lived visual effects.
+
+priv const SPARK_GRAVITY: f32 = 9.8
+
+pub fn update_targets(mut s: State, dt: f32) {
+    for i in 0..s.targets.len() {
+        let t = s.targets[i]
+        let wave = std.f32.sin(t.phase + t.speed * s.time)
+        t.pos = add(t.base, scale(t.axis, t.span * wave))
+        t.flash_t = std.f32.max(t.flash_t - dt, 0.0)
+        if t.down_t > 0.0 {
+            t.down_t = std.f32.max(t.down_t - dt, 0.0)
+            if t.down_t <= 0.0 { t.hp = if t.kind == 0 { 2 } else { 1 } }
+        }
+        s.targets[i] = t
+    }
+}
+
+/// Ages tracers and sparks, moves sparks and drops the dead ones.
+pub fn update_effects(mut s: State, dt: f32) {
+    let tracers: Vec<Tracer> = []
+    for t in s.tracers {
+        let next = t
+        next.life -= dt
+        if next.life > 0.0 { tracers.push(next) }
+    }
+    s.tracers = tracers
+    let sparks: Vec<Spark> = []
+    for p in s.sparks {
+        let next = p
+        next.life -= dt
+        next.vel.y -= SPARK_GRAVITY * dt
+        next.pos = add(next.pos, scale(next.vel, dt))
+        if next.life > 0.0 { sparks.push(next) }
+    }
+    s.sparks = sparks
+}

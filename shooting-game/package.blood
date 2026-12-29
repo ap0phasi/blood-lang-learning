@@ -1,0 +1,6 @@
+Package {
+    name: "shooter"
+    version: "0.1.0"
+    entry: "shooter.main"
+    ffi: Ffi { symbols: ["g_new", "g_frame", "g_events", "g_sound"] }
+}

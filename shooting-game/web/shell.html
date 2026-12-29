@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shooter</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .panel { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+           background: rgba(0, 0, 0, 0.55); text-align: center; cursor: pointer; user-select: none; }
+  .panel[hidden] { display: none; }
+  h1 { margin: 0 0 16px; }
+  table { border-collapse: collapse; text-align: left; }
+  td { padding: 2px 12px; }
+  #error { cursor: auto; user-select: text; white-space: pre-wrap; padding: 24px; background: #300; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="overlay" class="panel">
+  <h1 id="title">Shooting Range</h1>
+  <table>
+    <tr><td>WASD</td><td>Move</td></tr>
+    <tr><td>Shift</td><td>Sprint</td></tr>
+    <tr><td>Space</td><td>Jump</td></tr>
+    <tr><td>Right mouse (or Q to toggle)</td><td>Aim</td></tr>
+    <tr><td>Left mouse</td><td>Fire</td></tr>
+    <tr><td>R</td><td>Reload</td></tr>
+    <tr><td>Esc</td><td>Pause</td></tr>
+  </table>
+  <p>Click to play</p>
+</div>
+<div id="error" class="panel" hidden></div>
+<script>
+"use strict";
+// Platform glue only: the game itself is the embedded WebAssembly.
+const WASM = "__WASM_BASE64__";
+const MAX_VERTS = 30000, VERT_FLOATS = 8;
+const FIRE = 1, AIM = 2, SPRINT = 4, JUMP = 8, RELOAD = 16;
+
+const canvas = document.getElementById("view");
+const overlay = document.getElementById("overlay");
+const query = new URLSearchParams(location.search);
+const demo = query.has("demo");
+
+const held = new Set(), tapped = new Set();
+let mouseX = 0, mouseY = 0, toggleAim = false, dead = false;
+let audio = null;
+
+function fail(err) {
+  dead = true;
+  const box = document.getElementById("error");
+  box.textContent = "The game could not run.\n\n" + (err && err.message ? err.message : err);
+  box.hidden = false;
+}
+
+function locked() { return document.pointerLockElement === canvas; }
+
+function release() { held.clear(); tapped.clear(); mouseX = mouseY = 0; }
+
+function press(code) { held.add(code); tapped.add(code); }
+
+function plainLock() {
+  const p = canvas.requestPointerLock();
+  if (p && p.catch) p.catch(() => {});
+}
+
+function lock() {
+  let p;
+  try { p = canvas.requestPointerLock({ unadjustedMovement: true }); }
+  catch (err) { plainLock(); return; }
+  if (p === undefined) plainLock();
+  else p.catch(plainLock);
+}
+
+overlay.addEventListener("click", () => {
+  if (dead) return;
+  if (audio) audio.resume();
+  lock();
+});
+document.addEventListener("pointerlockchange", () => {
+  release();
+  overlay.hidden = locked();
+  if (!locked()) document.getElementById("title").textContent = "Paused";
+});
+window.addEventListener("blur", release);
+document.addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("keydown", e => {
+  if (!locked()) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === "KeyQ") toggleAim = !toggleAim;
+  press(e.code);
+});
+document.addEventListener("keyup", e => held.delete(e.code));
+document.addEventListener("mousedown", e => {
+  if (!locked()) return;
+  e.preventDefault();
+  press("Mouse" + e.button);
+});
+document.addEventListener("mouseup", e => held.delete("Mouse" + e.button));
+document.addEventListener("mousemove", e => {
+  if (!locked()) return;
+  mouseX += e.movementX;
+  mouseY += e.movementY;
+});
+
+function down(...codes) { return codes.some(c => held.has(c) || tapped.has(c)); }
+
+// Writes the 7 input floats g_frame expects.
+function readInput(into, dt, aspect) {
+  const active = demo || locked();
+  let buttons = 0, x = 0, z = 0;
+  if (active) {
+    if (down("Mouse0") || (demo && query.get("fire") === "1")) buttons |= FIRE;
+    if (down("Mouse2") || toggleAim || (demo && query.get("aim") === "1")) buttons |= AIM;
+    if (down("ShiftLeft", "ShiftRight")) buttons |= SPRINT;
+    if (down("Space")) buttons |= JUMP;
+    if (down("KeyR")) buttons |= RELOAD;
+    x = down("KeyD") - down("KeyA");
+    z = down("KeyW") - down("KeyS");
+  }
+  into.set([active ? dt : 0, aspect, mouseX, mouseY, x, z, buttons]);
+  tapped.clear();
+  mouseX = mouseY = 0;
+}
+
+function setupGl() {
+  const options = { antialias: true, alpha: false };
+  const gl = canvas.getContext("webgl2", options) || canvas.getContext("webgl", options);
+  if (!gl) throw new Error("WebGL is not available in this browser.");
+  const program = gl.createProgram();
+  const shader = (type, source) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error("Shader: " + gl.getShaderInfoLog(s));
+    gl.attachShader(program, s);
+  };
+  shader(gl.VERTEX_SHADER,
+    "attribute vec4 position; attribute vec4 color; varying vec4 v;" +
+    "void main() { v = color; gl_Position = position; }");
+  shader(gl.FRAGMENT_SHADER,
+    "precision mediump float; varying vec4 v; void main() { gl_FragColor = v; }");
+  gl.bindAttribLocation(program, 0, "position");
+  gl.bindAttribLocation(program, 1, "color");
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("Program: " + gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_VERTS * VERT_FLOATS * 4, gl.DYNAMIC_DRAW);
+  for (const at of [0, 1]) {
+    gl.enableVertexAttribArray(at);
+    gl.vertexAttribPointer(at, 4, gl.FLOAT, false, VERT_FLOATS * 4, at * 16);
+  }
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disable(gl.CULL_FACE);
+  gl.clearColor(0.62, 0.72, 0.82, 1);
+  return gl;
+}
+
+async function start() {
+  const gl = setupGl();
+  canvas.addEventListener("webglcontextlost", () => fail("The graphics context was lost. Reload the page."));
+
+  const bytes = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
+  const e = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+  if (e.__wasm_call_ctors) e.__wasm_call_ctors();
+
+  const alloc = floats => {
+    const p = e.blood_alloc(floats * 4, 16) >>> 0;
+    if (!p) throw new Error("Out of WebAssembly memory.");
+    return p;
+  };
+  // Views are made on demand because memory growth detaches old ones.
+  const view = (p, floats) => new Float32Array(e.memory.buffer, p, floats);
+
+  const game = e.g_new();
+  if (!game) throw new Error("The game state could not be created.");
+  const inputAt = alloc(7);
+  const vertsAt = alloc(MAX_VERTS * VERT_FLOATS);
+
+  const sounds = [];
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (Audio) {
+    audio = new Audio();
+    const capacity = audio.sampleRate * 2;
+    const soundAt = alloc(capacity);
+    for (let kind = 0; kind < 5; kind++) {
+      const count = e.g_sound(kind, audio.sampleRate, soundAt, capacity) >>> 0;
+      if (!count) continue;
+      const buffer = audio.createBuffer(1, count, audio.sampleRate);
+      buffer.getChannelData(0).set(view(soundAt, count));
+      sounds[kind] = buffer;
+    }
+  }
+
+  function playEvents(events) {
+    if (!audio || audio.state !== "running") return;
+    sounds.forEach((buffer, kind) => {
+      if (!(events & (1 << kind))) return;
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      source.start();
+    });
+  }
+
+  let last = null;
+  function frame(now) {
+    if (dead) return;
+    try {
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const dt = last === null ? 0 : Math.min(Math.max((now - last) / 1000, 0), 0.05);
+      last = now;
+
+      readInput(view(inputAt, 7), dt, width / height);
+      const count = e.g_frame(game, inputAt, 7, vertsAt, MAX_VERTS * VERT_FLOATS) >>> 0;
+      if (!count) throw new Error("The game produced no frame.");
+
+      gl.viewport(0, 0, width, height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(vertsAt, count * VERT_FLOATS));
+      gl.drawArrays(gl.TRIANGLES, 0, count);
+      playEvents(e.g_events(game) >>> 0);
+      requestAnimationFrame(frame);
+    } catch (err) {
+      fail(err);
+    }
+  }
+  if (demo) overlay.hidden = true;
+  requestAnimationFrame(frame);
+}
+
+start().catch(fail);
+</script>
+</body>
+</html>

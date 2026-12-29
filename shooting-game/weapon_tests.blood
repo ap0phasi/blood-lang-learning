@@ -1,0 +1,212 @@
+namespace shooter
+
+priv fn still() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+    }
+}
+
+priv fn run(mut s: State, input: Input, frames: u64) {
+    for _ in 0..frames { step(mut s, input) }
+}
+
+/// A fully aimed player with one motionless target 10 m down the aim line.
+priv fn range_with(kind: u32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let input = still()
+    input.aim = true
+    run(mut s, input, 30)
+    let pos = add(s.cam.pos, scale(s.cam.forward, 10.0))
+    s.targets.push(Target {
+        kind,
+        base: pos,
+        axis: v3(1.0, 0.0, 0.0),
+        span: 0.0,
+        speed: 0.0,
+        phase: 0.0,
+        pos,
+        radius: if kind == 0 { 0.6 } else { 0.4 },
+        hp: if kind == 0 { 2 } else { 1 },
+        down_t: 0.0,
+        flash_t: 0.0,
+    })
+    s
+}
+
+priv fn trigger() -> Input {
+    let input = still()
+    input.aim = true
+    input.fire = true
+    input
+}
+
+test "fire is immediate and rate limited" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.ammo == MAG_SIZE - 1
+    assert (s.events & EV_SHOT) != 0
+    step(mut s, input)
+    assert s.weapon.ammo == MAG_SIZE - 1
+    assert (s.events & EV_SHOT) == 0
+    run(mut s, input, 58)
+    assert s.weapon.ammo == MAG_SIZE - 9
+}
+
+test "reload refills after RELOAD_TIME and blocks firing" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    step(mut s, input)
+    input.fire = false
+    input.reload = true
+    step(mut s, input)
+    assert (s.events & EV_RELOAD) != 0
+    step(mut s, input)
+    assert (s.events & EV_RELOAD) == 0
+    input.reload = false
+    input.fire = true
+    run(mut s, input, 90)
+    assert s.weapon.ammo == MAG_SIZE - 1
+    assert s.weapon.reload_left > 0.0
+    input.fire = false
+    run(mut s, input, 10)
+    assert s.weapon.ammo == MAG_SIZE
+    assert s.weapon.reload_left <= 0.0
+}
+
+test "reload is ignored with a full magazine" {
+    let s = new_state()
+    let input = still()
+    input.reload = true
+    step(mut s, input)
+    assert (s.events & EV_RELOAD) == 0
+    assert s.weapon.reload_left <= 0.0
+}
+
+test "pulling the trigger on empty clicks once and reloads" {
+    let s = new_state()
+    s.weapon.ammo = 0
+    let input = still()
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_EMPTY) != 0
+    assert (s.events & EV_RELOAD) != 0
+    assert (s.events & EV_SHOT) == 0
+    step(mut s, input)
+    assert (s.events & (EV_EMPTY | EV_RELOAD)) == 0
+    run(mut s, input, 100)
+    assert s.weapon.ammo > 0
+}
+
+test "a board on the aim line is hit, dies and respawns" {
+    let s = range_with(0)
+    step(mut s, trigger())
+    assert (s.events & EV_HIT) != 0
+    assert s.targets[0].hp == 1
+    assert s.weapon.hit_t > 0.0
+    assert s.tracers.len() == 1
+    assert s.sparks.len() > 0
+    run(mut s, trigger(), 7)
+    assert s.targets[0].hp == 0
+    assert s.targets[0].down_t > 0.0
+    assert s.weapon.kill_t > 0.0
+    assert s.score == 150
+    run(mut s, trigger(), 30)
+    assert s.score == 150
+    run(mut s, still(), 180)
+    assert s.targets[0].hp == 2
+    assert s.targets[0].down_t <= 0.0
+}
+
+test "an orb dies to one shot" {
+    let s = range_with(1)
+    step(mut s, trigger())
+    assert (s.events & EV_KILL) != 0
+    assert s.score == 150
+}
+
+test "a low wall in front of the muzzle blocks the shot" {
+    let s = range_with(0)
+    let z = s.player.pos.z - 1.5
+    s.solids.push(Solid {
+        min: v3(-3.0, 0.0, z - 0.2),
+        max: v3(3.0, 1.5, z),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    // The camera sees over the wall; the gun does not.
+    assert ray_box(s.cam.pos, s.cam.forward, s.solids[0].min, s.solids[0].max).is_none()
+    update_weapon(mut s, trigger())
+    assert s.weapon.ammo == MAG_SIZE - 1
+    assert s.targets[0].hp == 2
+    assert std.f32.abs(s.tracers[0].b.z - z) < 0.01
+}
+
+test "cover behind the player does not eat bullets" {
+    let s = range_with(0)
+    let z = s.player.pos.z + 0.5
+    assert s.cam.pos.z > z + 0.3
+    s.solids.push(Solid {
+        min: v3(-3.0, 0.0, z),
+        max: v3(3.0, 3.0, z + 0.3),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    update_weapon(mut s, trigger())
+    assert s.targets[0].hp == 1
+}
+
+test "spread tightens when aiming and grows with movement" {
+    let s = new_state()
+    step(mut s, still())
+    let hip = s.weapon.spread
+    let input = still()
+    input.move_x = 1.0
+    run(mut s, input, 30)
+    assert s.weapon.spread > hip
+    input.move_x = 0.0
+    input.aim = true
+    run(mut s, input, 60)
+    assert s.weapon.spread < 0.004
+}
+
+test "recoil kicks, springs back and leaves some climb" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    step(mut s, input)
+    assert s.cam.recoil_pitch > 0.0
+    assert s.cam.pitch > 0.0
+    input.fire = false
+    run(mut s, input, 120)
+    assert s.cam.recoil_pitch < 0.0001
+    assert s.cam.pitch > 0.0
+    assert s.tracers.is_empty()
+    assert s.sparks.is_empty()
+}
+
+test "step survives 600 frames with fire held" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    input.mouse_dx = 7.0
+    input.move_z = 1.0
+    for _ in 0..600 {
+        step(mut s, input)
+        assert s.sparks.len() <= 200
+    }
+    assert s.weapon.ammo < MAG_SIZE
+    assert s.time > 9.9
+}

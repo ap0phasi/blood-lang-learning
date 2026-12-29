@@ -1,0 +1,71 @@
+namespace shooter
+
+// Synthesised effects, one per event bit: 0 shot, 1 hit, 2 kill, 3 reload,
+// 4 empty.
+
+priv const MAX_RATE: u32 = 384_000
+priv const FADE: f32 = 0.005 // seconds faded out at the end of a sound
+
+priv fn seconds_of(kind: u32) -> f32 {
+    match kind {
+        0 => 0.18
+        1 => 0.05
+        2 => 0.4
+        3 => 1.4
+        4 => 0.06
+        _ => 0.0
+    }
+}
+
+priv fn tone(hz: f32, t: f32) -> f32 { std.f32.sin(std.f32.TAU * hz * t) }
+
+/// Exponential envelope of an event that started `t` seconds ago.
+priv fn decay(t: f32, rate: f32) -> f32 {
+    if t < 0.0 { 0.0 } else { std.f32.exp(0.0 - rate * t) }
+}
+
+/// A noise burst with a low thump whose pitch drops.
+priv fn shot(t: f32, noise: f32, smooth: f32) -> f32 {
+    let crack = (0.6 * smooth + 0.25 * noise) * decay(t, 30.0)
+    let thump = tone(110.0 - 220.0 * t, t) * decay(t, 18.0)
+    0.55 * crack + 0.4 * thump
+}
+
+priv fn chime(t: f32) -> f32 {
+    let second = t - 0.11
+    0.25 * tone(880.0, t) * decay(t, 14.0) + 0.25 * tone(1318.5, second) * decay(second, 11.0)
+}
+
+priv fn click(t: f32, noise: f32, hz: f32) -> f32 {
+    (0.3 * noise + 0.2 * tone(hz, t)) * decay(t, 110.0)
+}
+
+priv fn sample(kind: u32, t: f32, noise: f32, smooth: f32) -> f32 {
+    match kind {
+        0 => shot(t, noise, smooth)
+        1 => 0.3 * tone(1900.0, t) * decay(t, 90.0)
+        2 => chime(t)
+        3 => click(t - 0.15, noise, 1300.0) + click(t - 1.15, noise, 2100.0)
+        4 => 0.7 * click(t, noise, 2600.0)
+        _ => 0.0
+    }
+}
+
+/// Fills `out` with mono samples in [-1, 1]; returns how many were written.
+priv fn synth(kind: u32, rate: u32, mut out: [f32]) -> u32 {
+    if rate == 0 || rate > MAX_RATE { return 0 }
+    let hz = rate.to_f32()
+    let seconds = seconds_of(kind)
+    let count = std.f32.round(seconds * hz).to_u32_sat().to_u64()
+    if count > out.len() { count = out.len() }
+    let seed: u64 = 0x5EED_0000_0000_0001 + kind.to_u64()
+    let smooth: f32 = 0.0
+    for i in 0..count {
+        let t = i.to_f32() / hz
+        let noise = rand01(mut seed) * 2.0 - 1.0
+        smooth += (noise - smooth) * 0.25
+        let fade = clampf((seconds - t) / FADE, 0.0, 1.0)
+        out[i] = clampf(sample(kind, t, noise, smooth) * fade, -1.0, 1.0)
+    }
+    count.to_u32()
+}

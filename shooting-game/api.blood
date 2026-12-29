@@ -1,0 +1,70 @@
+namespace shooter
+
+// The host boundary: the four functions web/shell.html calls. The state lives
+// in `std.hot` behind an opaque handle; a bad handle answers 0.
+
+// Input floats: dt, aspect, mouse_dx, mouse_dy, move_x, move_z, buttons.
+priv const INPUT_LEN: u64 = 7
+priv const BTN_FIRE: u32 = 1
+priv const BTN_AIM: u32 = 2
+priv const BTN_SPRINT: u32 = 4
+priv const BTN_JUMP: u32 = 8
+priv const BTN_RELOAD: u32 = 16
+
+priv fn finite(x: f32) -> f32 {
+    if std.f32.is_finite(x) { x } else { 0.0 }
+}
+
+priv fn decode(input: [f32]) -> Input {
+    let buttons = finite(input[6]).to_u32_sat()
+    Input {
+        dt: finite(input[0]),
+        aspect: finite(input[1]),
+        mouse_dx: finite(input[2]),
+        mouse_dy: finite(input[3]),
+        move_x: clampf(finite(input[4]), -1.0, 1.0),
+        move_z: clampf(finite(input[5]), -1.0, 1.0),
+        fire: (buttons & BTN_FIRE) != 0,
+        aim: (buttons & BTN_AIM) != 0,
+        sprint: (buttons & BTN_SPRINT) != 0,
+        jump: (buttons & BTN_JUMP) != 0,
+        reload: (buttons & BTN_RELOAD) != 0,
+    }
+}
+
+/// A new game; returns its handle, or 0 if it could not be stored.
+@export("g_new")
+pub fn g_new() -> u64 {
+    match std.hot.try_box_new(new_state()) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// Steps one frame and renders it into `out`; returns the vertex count.
+@export("g_frame")
+pub fn g_frame(h: u64, input: [f32], mut out: [f32]) -> u32 {
+    if input.len() < INPUT_LEN { return 0 }
+    let frame = decode(input)
+    // Take and put rather than a `try_with_box_mut` closure: a closure may not
+    // write into the caller's `out`.
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    step(mut s, frame)
+    let drawn = render(s, frame.aspect, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    drawn
+}
+
+/// The `EV_*` bits raised by the latest step.
+@export("g_events")
+pub fn g_events(h: u64) -> u32 {
+    let events = std.hot.try_with_box(h) { s: State => s.events }
+    events ?? 0
+}
+
+/// Writes the mono effect for event bit `kind` at `rate` Hz; returns the
+/// sample count.
+@export("g_sound")
+pub fn g_sound(kind: u32, rate: u32, mut out: [f32]) -> u32 {
+    synth(kind, rate, mut out)
+}

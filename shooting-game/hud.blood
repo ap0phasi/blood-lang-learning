@@ -1,0 +1,166 @@
+namespace shooter
+
+// Screen overlay. Units are half screen heights: y is -1..1 and x is
+// -aspect..aspect, so shapes are never stretched.
+
+priv const MIN_GAP: f32 = 0.012
+priv const BAR_LEN: f32 = 0.035
+priv const BAR_HALF: f32 = 0.0035
+priv const OUTLINE: f32 = 0.0025
+priv const DIGIT_W: f32 = 0.04
+priv const DIGIT_H: f32 = 0.076
+priv const DIGIT_HALF: f32 = 0.005
+priv const DIGIT_STEP: f32 = 0.058
+priv const LOW_AMMO: u32 = 5
+priv const VIGNETTE_SIDES: u64 = 32
+
+/// Lit segments per digit; bits 0..6 are top, upper right, lower right,
+/// bottom, lower left, upper left, middle.
+priv const SEGMENTS: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F]
+
+priv fn screen(pen: Pen, x: f32, y: f32, color: V3, alpha: f32) -> Vert {
+    Vert { x: x / pen.aspect, y, z: -1.0, w: 1.0, r: color.x, g: color.y, b: color.z, a: alpha }
+}
+
+/// A straight bar of half width `half` from (x0, y0) to (x1, y1).
+priv fn stroke(mut pen: Pen, mut out: [f32], x0: f32, y0: f32, x1: f32, y1: f32, half: f32, color: V3, alpha: f32) {
+    let len = std.f32.hypot(x1 - x0, y1 - y0)
+    if len <= 0.0 { return }
+    let nx = (y0 - y1) / len * half
+    let ny = (x1 - x0) / len * half
+    let a = screen(pen, x0 + nx, y0 + ny, color, alpha)
+    let b = screen(pen, x0 - nx, y0 - ny, color, alpha)
+    let c = screen(pen, x1 - nx, y1 - ny, color, alpha)
+    let d = screen(pen, x1 + nx, y1 + ny, color, alpha)
+    emit(mut pen, mut out, a, b, c)
+    emit(mut pen, mut out, a, c, d)
+}
+
+/// The dark backing of a stroke: the same bar grown by `OUTLINE` all round.
+priv fn backing(mut pen: Pen, mut out: [f32], x0: f32, y0: f32, x1: f32, y1: f32, half: f32) {
+    let len = std.f32.hypot(x1 - x0, y1 - y0)
+    if len <= 0.0 { return }
+    let ex = (x1 - x0) / len * OUTLINE
+    let ey = (y1 - y0) / len * OUTLINE
+    let black = v3(0.0, 0.0, 0.0)
+    stroke(mut pen, mut out, x0 - ex, y0 - ey, x1 + ex, y1 + ey, half + OUTLINE, black, 0.7)
+}
+
+priv fn outlined(mut pen: Pen, mut out: [f32], x0: f32, y0: f32, x1: f32, y1: f32, half: f32, color: V3) {
+    backing(mut pen, mut out, x0, y0, x1, y1, half)
+    stroke(mut pen, mut out, x0, y0, x1, y1, half, color, 1.0)
+}
+
+/// Point `i` of the vignette's ellipse of size `radius` in clip units.
+priv fn oval(pen: Pen, radius: f32, i: u64, alpha: f32) -> Vert {
+    let a = std.f32.TAU * i.to_f32() / VIGNETTE_SIDES.to_f32()
+    let x = radius * std.f32.cos(a) * pen.aspect
+    screen(pen, x, radius * std.f32.sin(a), v3(0.0, 0.0, 0.0), alpha)
+}
+
+/// Darkened screen edges, stronger while aiming. The outer ellipse lies past
+/// the corners (which are at radius 1.41).
+priv fn draw_vignette(mut pen: Pen, mut out: [f32], aim_t: f32) {
+    let edge = 0.34 + 0.34 * aim_t
+    let inner = 0.85 - 0.2 * aim_t
+    for i in 0..VIGNETTE_SIDES {
+        let a = oval(pen, inner, i, 0.0)
+        let b = oval(pen, 1.45, i, edge)
+        let c = oval(pen, 1.45, i + 1, edge)
+        let d = oval(pen, inner, i + 1, 0.0)
+        emit(mut pen, mut out, a, b, c)
+        emit(mut pen, mut out, a, c, d)
+    }
+}
+
+/// Distance from the screen centre to where a shot can stray.
+priv fn crosshair_gap(spread: f32, fov: f32) -> f32 {
+    std.f32.max(std.f32.tan(spread) / std.f32.tan(fov * 0.5), MIN_GAP)
+}
+
+priv fn draw_crosshair(mut pen: Pen, mut out: [f32], gap: f32) {
+    let near = gap
+    let far = gap + BAR_LEN
+    let w = white()
+    outlined(mut pen, mut out, near, 0.0, far, 0.0, BAR_HALF, w)
+    outlined(mut pen, mut out, 0.0 - near, 0.0, 0.0 - far, 0.0, BAR_HALF, w)
+    outlined(mut pen, mut out, 0.0, near, 0.0, far, BAR_HALF, w)
+    outlined(mut pen, mut out, 0.0, 0.0 - near, 0.0, 0.0 - far, BAR_HALF, w)
+    outlined(mut pen, mut out, -0.004, 0.0, 0.004, 0.0, 0.004, w)
+}
+
+priv fn draw_reload(mut pen: Pen, mut out: [f32], left: f32) {
+    let done = clampf(1.0 - left / RELOAD_TIME, 0.0, 1.0)
+    outlined(mut pen, mut out, -0.15, -0.1, 0.15, -0.1, 0.01, v3(0.25, 0.27, 0.3))
+    stroke(mut pen, mut out, -0.15, -0.1, -0.15 + 0.3 * done, -0.1, 0.01, white(), 1.0)
+}
+
+priv fn draw_marker(mut pen: Pen, mut out: [f32], kill: bool) {
+    let color = if kill { v3(1.0, 0.15, 0.1) } else { white() }
+    let near: f32 = if kill { 0.032 } else { 0.024 }
+    let far: f32 = if kill { 0.085 } else { 0.055 }
+    let half: f32 = if kill { 0.006 } else { 0.004 }
+    outlined(mut pen, mut out, near, near, far, far, half, color)
+    outlined(mut pen, mut out, 0.0 - near, near, 0.0 - far, far, half, color)
+    outlined(mut pen, mut out, near, 0.0 - near, far, 0.0 - far, half, color)
+    outlined(mut pen, mut out, 0.0 - near, 0.0 - near, 0.0 - far, 0.0 - far, half, color)
+}
+
+/// One segment of a digit whose lower left corner is (x, y), offset by `drop`.
+priv fn segment(mut pen: Pen, mut out: [f32], x: f32, y: f32, index: u64, color: V3) {
+    let r = x + DIGIT_W
+    let m = y + DIGIT_H * 0.5
+    let t = y + DIGIT_H
+    let (x0, y0, x1, y1) = match index {
+        0 => (x, t, r, t),
+        1 => (r, m, r, t),
+        2 => (r, y, r, m),
+        3 => (x, y, r, y),
+        4 => (x, y, x, m),
+        5 => (x, m, x, t),
+        _ => (x, m, r, m),
+    }
+    let drop: f32 = 0.004
+    stroke(mut pen, mut out, x0 + drop, y0 - drop, x1 + drop, y1 - drop, DIGIT_HALF, v3(0.0, 0.0, 0.0), 0.6)
+    stroke(mut pen, mut out, x0, y0, x1, y1, DIGIT_HALF, color, 1.0)
+}
+
+/// Draws `value` ending at `right`; returns the left edge of the number.
+priv fn number(mut pen: Pen, mut out: [f32], right: f32, y: f32, value: u32, color: V3) -> f32 {
+    let rest = value
+    let x = right - DIGIT_W
+    loop {
+        let mask = SEGMENTS[(rest % 10).to_u64()].to_u64()
+        for i in 0..7 {
+            if (mask & (1 << i)) != 0 { segment(mut pen, mut out, x, y, i, color) }
+        }
+        rest /= 10
+        if rest == 0 { return x }
+        x -= DIGIT_STEP
+    }
+}
+
+/// Ammo "n / 30" bottom right and the score top right.
+priv fn draw_counters(mut pen: Pen, mut out: [f32], ammo: u32, score: u32) {
+    let right = pen.aspect - 0.08
+    let bottom: f32 = -0.92
+    let dim = v3(0.72, 0.75, 0.8)
+    let total = number(mut pen, mut out, right, bottom, MAG_SIZE, dim)
+    outlined(mut pen, mut out, total - 0.055, bottom, total - 0.025, bottom + DIGIT_H, 0.004, dim)
+    let color = if ammo <= LOW_AMMO { v3(1.0, 0.22, 0.15) } else { white() }
+    let _ = number(mut pen, mut out, total - 0.08, bottom, ammo, color)
+    let _ = number(mut pen, mut out, right, 0.92 - DIGIT_H, score, v3(1.0, 0.86, 0.3))
+}
+
+priv fn draw_hud(mut pen: Pen, mut out: [f32], s: State) {
+    draw_vignette(mut pen, mut out, s.cam.aim_t)
+    if s.weapon.reload_left > 0.0 {
+        draw_reload(mut pen, mut out, s.weapon.reload_left)
+    } else {
+        draw_crosshair(mut pen, mut out, crosshair_gap(s.weapon.spread, s.cam.fov))
+    }
+    if s.weapon.hit_t > 0.0 || s.weapon.kill_t > 0.0 {
+        draw_marker(mut pen, mut out, s.weapon.kill_t > 0.0)
+    }
+    draw_counters(mut pen, mut out, s.weapon.ammo, s.score)
+}

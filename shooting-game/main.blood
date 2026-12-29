@@ -1,0 +1,61 @@
+namespace shooter
+
+// `blood run`: builds the game to WebAssembly and packs it, with
+// web/shell.html, into the self-contained play.html.
+
+priv const SHELL: str = "web/shell.html"
+priv const BUILD_DIR: str = "build"
+priv const WASM: str = "build/shooter.wasm"
+priv const PAGE: str = "play.html"
+priv const SLOT: str = "__WASM_BASE64__"
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shooter: $message")
+    1
+}
+
+priv fn compile() -> () needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("blood")
+    let args: Vec<str> = [
+        "build",
+        "shooter.main",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--emit",
+        "cdylib",
+        "-o",
+        WASM,
+    ]
+    cmd.args = args
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn pack() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let shell = std.sys.Fs.read_text(SHELL)?
+    if !shell.contains(SLOT) { return complain("$SHELL has no $SLOT placeholder") }
+    let wasm = std.sys.Fs.read(WASM)?
+    let encoded = std.enc.base64_str(wasm, .Standard)
+    std.sys.write_text(PAGE, shell.replace(SLOT, encoded))?
+    std.sys.Stdio.write_out(std.bytes.of_str("Built $PAGE. Open it in a web browser to play.\n"))?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        if !std.sys.Fs.exists("package.blood")? || !std.sys.Fs.exists(SHELL)? {
+            complain("run `blood run` from the shooting-game directory (no $SHELL here)")
+        } else {
+            std.sys.Fs.make_dir_all(BUILD_DIR)?
+            compile()?
+            pack()?
+        }
+    } catch {
+        std.sys.Nonzero { output } => {
+            complain("`blood build` for WebAssembly failed:\n${output.stdout}${output.stderr}\nThe build needs LLVM's clang and wasm-ld (install LLVM, or set BLOOD_WASM_LD).")
+        }
+        std.sys.IoError { path, kind } => {
+            complain("I/O error on '$path': $kind (is `blood` on your PATH?)")
+        }
+        std.Malformed { .. } => complain("$SHELL is not valid UTF-8")
+    }
+}

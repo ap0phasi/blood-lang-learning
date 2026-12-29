@@ -1,0 +1,76 @@
+namespace shooter
+
+priv const BUFFER: u64 = 240_000 // 30000 vertices of 8 floats
+
+priv fn host_input(dt: f32, buttons: f32) -> Vec<f32> {
+    let input: Vec<f32> = [dt, 1.777, 0.0, 0.0, 0.0, 0.0, buttons]
+    input
+}
+
+test "a new game renders vertices" {
+    let h = g_new()
+    assert h != 0
+    let input = host_input(1.0 / 60.0, 0.0)
+    let out = Vec.filled<f32>(BUFFER, 0.0)
+    let count = g_frame(h, input, mut out)
+    assert count > 0
+    assert count <= 30_000
+    assert count % 3 == 0
+}
+
+test "the fire button raises EV_SHOT" {
+    let h = g_new()
+    let out = Vec.filled<f32>(BUFFER, 0.0)
+    let idle = host_input(1.0 / 60.0, 0.0)
+    assert g_frame(h, idle, mut out) > 0
+    assert (g_events(h) & EV_SHOT) == 0
+    let firing = host_input(1.0 / 60.0, 3.0)
+    assert g_frame(h, firing, mut out) > 0
+    assert (g_events(h) & EV_SHOT) != 0
+}
+
+test "a bad handle answers 0" {
+    let out = Vec.filled<f32>(BUFFER, 0.0)
+    let input = host_input(1.0 / 60.0, 1.0)
+    assert g_frame(0, input, mut out) == 0
+    assert g_frame(12345, input, mut out) == 0
+    assert g_events(0) == 0
+    assert g_events(12345) == 0
+}
+
+test "short input is refused and non-finite input is harmless" {
+    let h = g_new()
+    let out = Vec.filled<f32>(BUFFER, 0.0)
+    let short: Vec<f32> = [0.016, 1.777]
+    assert g_frame(h, short, mut out) == 0
+    let nan = std.f32.NAN
+    let inf = std.f32.INFINITY
+    let wild: Vec<f32> = [nan, inf, nan, inf, nan, inf, nan]
+    let count = g_frame(h, wild, mut out)
+    assert count > 0
+    for i in 0..count.to_u64() * 8 {
+        assert std.f32.is_finite(out[i])
+    }
+}
+
+test "every sound is audible and within range" {
+    let out = Vec.filled<f32>(96_000, 0.0)
+    for kind in 0..5 {
+        let count = g_sound(kind.to_u32(), 48_000, mut out).to_u64()
+        assert count > 0
+        assert count <= out.len()
+        let peak: f32 = 0.0
+        for i in 0..count {
+            assert out[i] >= -1.0 && out[i] <= 1.0
+            peak = std.f32.max(peak, std.f32.abs(out[i]))
+        }
+        assert peak > 0.05
+    }
+}
+
+test "sounds respect the buffer, the kind and the rate" {
+    let out = Vec.filled<f32>(16, 0.0)
+    assert g_sound(3, 48_000, mut out) == 16
+    assert g_sound(5, 48_000, mut out) == 0
+    assert g_sound(0, 0, mut out) == 0
+}

@@ -1,0 +1,114 @@
+namespace shooter
+
+// Shared data model. World space: right-handed, +Y up, metres.
+// yaw = 0 looks down -Z; positive yaw turns right; positive pitch looks up.
+//   forward = (sin yaw * cos pitch, sin pitch, -cos yaw * cos pitch)
+//   right   = (cos yaw, 0, sin yaw)
+
+pub const EV_SHOT: u32 = 1
+pub const EV_HIT: u32 = 2
+pub const EV_KILL: u32 = 4
+pub const EV_RELOAD: u32 = 8
+pub const EV_EMPTY: u32 = 16
+
+pub const MAG_SIZE: u32 = 30
+pub const RELOAD_TIME: f32 = 1.6
+
+/// The arena floor spans -ARENA..ARENA on X and Z at y = 0.
+pub const ARENA: f32 = 30.0
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+/// One frame of input, already decoded from the host.
+@derive(Copy)
+pub struct Input {
+    dt: f32
+    aspect: f32
+    mouse_dx: f32
+    mouse_dy: f32
+    move_x: f32 // -1 left .. 1 right
+    move_z: f32 // -1 back .. 1 forward
+    fire: bool
+    aim: bool
+    sprint: bool
+    jump: bool
+    reload: bool
+}
+
+/// Axis-aligned static box (walls and crates).
+@derive(Copy)
+pub struct Solid { min: V3, max: V3, color: V3 }
+
+@derive(Copy)
+pub struct Player {
+    pos: V3 // feet
+    vel_y: f32
+    on_ground: bool
+    body_yaw: f32
+    walk_phase: f32
+    speed: f32 // current horizontal speed, m/s
+    vel: V3 // horizontal velocity, m/s (y unused; see vel_y)
+}
+
+@derive(Copy)
+pub struct Camera {
+    yaw: f32
+    pitch: f32
+    aim_t: f32 // 0 hip .. 1 fully aimed
+    recoil_pitch: f32 // added to pitch, springs back to 0
+    recoil_yaw: f32
+    pos: V3
+    forward: V3
+    right: V3
+    up: V3
+    fov: f32 // vertical, radians
+}
+
+@derive(Copy)
+pub struct Weapon {
+    ammo: u32
+    cooldown: f32
+    reload_left: f32 // > 0 while reloading
+    bloom: f32 // extra spread from sustained fire, radians
+    spread: f32 // total current spread half-angle, radians (HUD crosshair uses it)
+    flash_t: f32 // muzzle flash time left
+    hit_t: f32 // hit marker time left
+    kill_t: f32 // kill marker time left
+    trigger_was: bool
+}
+
+@derive(Copy)
+pub struct Target {
+    kind: u32 // 0 = round board on a post (faces +Z), 1 = floating orb
+    base: V3 // centre of the motion path
+    axis: V3 // unit direction of travel
+    span: f32 // half length of the path
+    speed: f32 // radians/s of the oscillation
+    phase: f32
+    pos: V3 // current centre
+    radius: f32
+    hp: u32
+    down_t: f32 // > 0 while destroyed, counts down to respawn
+    flash_t: f32
+}
+
+@derive(Copy)
+pub struct Tracer { a: V3, b: V3, life: f32 }
+
+@derive(Copy)
+pub struct Spark { pos: V3, vel: V3, life: f32, color: V3 }
+
+pub struct State {
+    player: Player
+    cam: Camera
+    weapon: Weapon
+    solids: Vec<Solid>
+    targets: Vec<Target>
+    tracers: Vec<Tracer>
+    sparks: Vec<Spark>
+    score: u32
+    events: u32 // EV_* bits raised during the latest step
+    time: f32
+    seed: u64
+}
