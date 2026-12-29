@@ -13,6 +13,10 @@ priv fn still() -> Input {
         sprint: false,
         jump: false,
         reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
     }
 }
 
@@ -38,7 +42,7 @@ priv fn range_with(kind: u32) -> State {
         phase: 0.0,
         pos,
         radius: if kind == 0 { 0.6 } else { 0.4 },
-        hp: if kind == 0 { 2 } else { 1 },
+        hp: target_hp(kind),
         down_t: 0.0,
         flash_t: 0.0,
     })
@@ -57,13 +61,13 @@ test "fire is immediate and rate limited" {
     let input = still()
     input.fire = true
     step(mut s, input)
-    assert s.weapon.ammo == MAG_SIZE - 1
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
     assert (s.events & EV_SHOT) != 0
     step(mut s, input)
-    assert s.weapon.ammo == MAG_SIZE - 1
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
     assert (s.events & EV_SHOT) == 0
     run(mut s, input, 58)
-    assert s.weapon.ammo == MAG_SIZE - 9
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 9
 }
 
 test "reload refills after RELOAD_TIME and blocks firing" {
@@ -80,11 +84,11 @@ test "reload refills after RELOAD_TIME and blocks firing" {
     input.reload = false
     input.fire = true
     run(mut s, input, 90)
-    assert s.weapon.ammo == MAG_SIZE - 1
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
     assert s.weapon.reload_left > 0.0
     input.fire = false
     run(mut s, input, 10)
-    assert s.weapon.ammo == MAG_SIZE
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag
     assert s.weapon.reload_left <= 0.0
 }
 
@@ -99,7 +103,7 @@ test "reload is ignored with a full magazine" {
 
 test "pulling the trigger on empty clicks once and reloads" {
     let s = new_state()
-    s.weapon.ammo = 0
+    s.weapon.ammo[RIFLE] = 0
     let input = still()
     input.fire = true
     step(mut s, input)
@@ -109,14 +113,14 @@ test "pulling the trigger on empty clicks once and reloads" {
     step(mut s, input)
     assert (s.events & (EV_EMPTY | EV_RELOAD)) == 0
     run(mut s, input, 100)
-    assert s.weapon.ammo > 0
+    assert s.weapon.ammo[RIFLE] > 0
 }
 
 test "a board on the aim line is hit, dies and respawns" {
     let s = range_with(0)
     step(mut s, trigger())
     assert (s.events & EV_HIT) != 0
-    assert s.targets[0].hp == 1
+    assert s.targets[0].hp == target_hp(0) - spec_of(RIFLE).damage
     assert s.weapon.hit_t > 0.0
     assert s.tracers.len() == 1
     assert s.sparks.len() > 0
@@ -128,7 +132,7 @@ test "a board on the aim line is hit, dies and respawns" {
     run(mut s, trigger(), 30)
     assert s.score == 150
     run(mut s, still(), 180)
-    assert s.targets[0].hp == 2
+    assert s.targets[0].hp == target_hp(0)
     assert s.targets[0].down_t <= 0.0
 }
 
@@ -150,8 +154,8 @@ test "a low wall in front of the muzzle blocks the shot" {
     // The camera sees over the wall; the gun does not.
     assert ray_box(s.cam.pos, s.cam.forward, s.solids[0].min, s.solids[0].max).is_none()
     update_weapon(mut s, trigger())
-    assert s.weapon.ammo == MAG_SIZE - 1
-    assert s.targets[0].hp == 2
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    assert s.targets[0].hp == target_hp(0)
     assert std.f32.abs(s.tracers[0].b.z - z) < 0.01
 }
 
@@ -165,7 +169,7 @@ test "cover behind the player does not eat bullets" {
         color: v3(0.5, 0.5, 0.5),
     })
     update_weapon(mut s, trigger())
-    assert s.targets[0].hp == 1
+    assert s.targets[0].hp == target_hp(0) - spec_of(RIFLE).damage
 }
 
 test "spread tightens when aiming and grows with movement" {
@@ -207,6 +211,76 @@ test "step survives 600 frames with fire held" {
         step(mut s, input)
         assert s.sparks.len() <= 200
     }
-    assert s.weapon.ammo < MAG_SIZE
+    assert s.weapon.ammo[RIFLE] < spec_of(RIFLE).mag
     assert s.time > 9.9
+}
+
+priv fn solid_within(s: State, p: V3, reach: f32) -> bool {
+    for b in s.solids {
+        let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+        let dy = p.y - clampf(p.y, b.min.y, b.max.y)
+        let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+        if dx * dx + dy * dy + dz * dz < reach * reach { return true }
+    }
+    false
+}
+
+test "aiming in the open never reports a blocked shot" {
+    let input = still()
+    input.aim = true
+    let checked: u64 = 0
+    for targets_raw in 0..2 {
+        for zi in 0..3 {
+            let s = new_state()
+            if targets_raw == 1 { s.targets.clear() }
+            let z: f32 = if zi == 0 { 18.0 } else if zi == 1 { 10.0 } else { 2.0 }
+            s.player.pos = v3(0.0, 0.0, z)
+            run(mut s, input, 30)
+            assert s.cam.aim_t > 0.99
+            for yi in 0..=36 {
+                let yaw = -0.72 + yi.to_f32() * 0.04
+                for pi in 0..=18 {
+                    let pitch = -0.36 + pi.to_f32() * 0.04
+                    s.cam.yaw = yaw
+                    s.cam.pitch = pitch
+                    update_camera(mut s, input)
+                    let muzzle = muzzle_at(s, s.cam.yaw)
+                    if !solid_within(s, muzzle, 4.0) {
+                        checked += 1
+                        assert !shot_blocked(s)
+                    }
+                }
+            }
+        }
+    }
+    assert checked > 4000
+}
+
+test "a target in the muzzle line but not the camera line is not blocked" {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let input = still()
+    input.aim = true
+    run(mut s, input, 30)
+    let aim = camera_aim(s, s.cam.forward)
+    let muzzle = muzzle_at(s, s.cam.yaw)
+    let line = sub(aim.point, muzzle)
+    let pos = add(muzzle, scale(line, (8.0 - muzzle.z) / line.z))
+    s.targets.push(Target {
+        kind: 1,
+        base: pos,
+        axis: v3(1.0, 0.0, 0.0),
+        span: 0.0,
+        speed: 0.0,
+        phase: 0.0,
+        pos,
+        radius: 0.15,
+        hp: 1,
+        down_t: 0.0,
+        flash_t: 0.0,
+    })
+    assert ray_sphere(s.cam.pos, s.cam.forward, pos, 0.15).is_none()
+    assert ray_sphere(muzzle, normalize(line), pos, 0.15).is_some()
+    assert !shot_blocked(s)
 }

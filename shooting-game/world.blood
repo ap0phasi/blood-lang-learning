@@ -37,11 +37,16 @@ priv fn arena_solids() -> Vec<Solid> {
     solids
 }
 
+/// Hit points of a fresh target: a board takes 6, an orb takes 3.
+pub fn target_hp(kind: u32) -> u32 {
+    if kind == 0 { 6 } else { 3 }
+}
+
 /// A target oscillating as `base + axis * span * sin(phase)`.
 priv fn target(kind: u32, base: V3, axis: V3, span: f32, speed: f32, phase: f32) -> Target {
     let pos = add(base, scale(axis, span * std.f32.sin(phase)))
     let radius: f32 = if kind == 0 { 0.6 } else { 0.4 }
-    let hp: u32 = if kind == 0 { 2 } else { 1 }
+    let hp = target_hp(kind)
     Target { kind, base, axis, span, speed, phase, pos, radius, hp, down_t: 0.0, flash_t: 0.0 }
 }
 
@@ -75,6 +80,10 @@ pub fn new_state() -> State {
         walk_phase: 0.0,
         speed: 0.0,
         vel: v3(0.0, 0.0, 0.0),
+        crouched: false,
+        crouch_t: 0.0,
+        crouch_was: false,
+        jump_spent: false,
     }
     let cam = Camera {
         yaw: 0.0,
@@ -88,17 +97,23 @@ pub fn new_state() -> State {
         right: v3(1.0, 0.0, 0.0),
         up: v3(0.0, 1.0, 0.0),
         fov: 1.05,
+        side: 1.0,
+        side_t: 1.0,
+        swap_was: false,
     }
     let weapon = Weapon {
-        ammo: MAG_SIZE,
+        kind: RIFLE,
+        ammo: [spec_of(RIFLE).mag, spec_of(PISTOL).mag, spec_of(SHOTGUN).mag],
         cooldown: 0.0,
         reload_left: 0.0,
+        switch_left: 0.0,
         bloom: 0.0,
         spread: 0.0,
         flash_t: 0.0,
         hit_t: 0.0,
         kill_t: 0.0,
         trigger_was: false,
+        queued: false,
     }
     State {
         player,
@@ -116,8 +131,10 @@ pub fn new_state() -> State {
 }
 
 /// Gun muzzle in world space.
-pub fn muzzle_pos(s: State) -> V3 {
-    let yaw = s.player.body_yaw
-    let chest = add(s.player.pos, v3(0.0, 1.35, 0.0))
-    add(add(chest, scale(right_of(yaw), 0.3)), scale(forward_of(yaw, 0.0), 0.6))
+pub fn muzzle_pos(s: State) -> V3 { muzzle_at(s, s.player.body_yaw) }
+
+/// Where the muzzle is when the player faces `yaw`.
+pub fn muzzle_at(s: State, yaw: f32) -> V3 {
+    let chest = add(s.player.pos, v3(0.0, lerpf(1.35, 0.95, s.player.crouch_t), 0.0))
+    add(add(chest, scale(right_of(yaw), 0.3 * s.cam.side)), scale(forward_of(yaw, 0.0), 0.6))
 }

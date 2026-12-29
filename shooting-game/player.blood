@@ -10,10 +10,17 @@ priv const PITCH_LIMIT: f32 = 1.2
 priv const WALK_SPEED: f32 = 4.2
 priv const SPRINT_SPEED: f32 = 7.0
 priv const AIM_SPEED: f32 = 2.4
+priv const CROUCH_SPEED: f32 = 2.0
+priv const CROUCH_AIM_SPEED: f32 = 1.6
 priv const GRAVITY: f32 = 14.0
 priv const JUMP_SPEED: f32 = 5.2
 priv const BODY_RADIUS: f32 = 0.35
 priv const BODY_HEIGHT: f32 = 1.8
+priv const CROUCH_HEIGHT: f32 = 1.2
+priv const CROUCH_TIME: f32 = 0.15
+priv const SIDE_TIME: f32 = 0.15
+priv const PIVOT_STAND: f32 = 1.6
+priv const PIVOT_CROUCH: f32 = 1.15
 priv const AIM_TIME: f32 = 0.18
 priv const CAM_MARGIN: f32 = 0.2
 priv const STRIDE: f32 = 4.0 // walk_phase radians per metre
@@ -49,15 +56,15 @@ priv fn reach(c: f32, lo: f32, hi: f32) -> f32 {
     if sq > 0.0 { std.f32.sqrt(sq) } else { 0.0 }
 }
 
-priv fn blocks_height(solid: Solid, y: f32) -> bool {
-    y < solid.max.y - 0.01 && y + BODY_HEIGHT > solid.min.y
+priv fn blocks_height(solid: Solid, y: f32, height: f32) -> bool {
+    y < solid.max.y - 0.01 && y + height > solid.min.y
 }
 
 /// New X after moving by `dx`, stopped at any solid in the way.
-priv fn slide_x(solids: Vec<Solid>, p: V3, dx: f32) -> f32 {
+priv fn slide_x(solids: Vec<Solid>, p: V3, dx: f32, height: f32) -> f32 {
     let x = p.x + dx
     for b in solids {
-        if !blocks_height(b, p.y) { continue }
+        if !blocks_height(b, p.y, height) { continue }
         let r = reach(p.z, b.min.z, b.max.z)
         if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
             if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
@@ -68,10 +75,10 @@ priv fn slide_x(solids: Vec<Solid>, p: V3, dx: f32) -> f32 {
 }
 
 /// New Z after moving by `dz`, stopped at any solid in the way.
-priv fn slide_z(solids: Vec<Solid>, p: V3, dz: f32) -> f32 {
+priv fn slide_z(solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
     let z = p.z + dz
     for b in solids {
-        if !blocks_height(b, p.y) { continue }
+        if !blocks_height(b, p.y, height) { continue }
         let r = reach(p.x, b.min.x, b.max.x)
         if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
             if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
@@ -79,6 +86,17 @@ priv fn slide_z(solids: Vec<Solid>, p: V3, dz: f32) -> f32 {
         }
     }
     clampf(z, BODY_RADIUS - ARENA, ARENA - BODY_RADIUS)
+}
+
+/// False when a solid sits directly overhead and would block standing up.
+priv fn can_stand(solids: Vec<Solid>, p: V3) -> bool {
+    for b in solids {
+        if b.min.y < p.y + CROUCH_HEIGHT - 0.01 || b.min.y >= p.y + BODY_HEIGHT - 0.01 { continue }
+        let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+        let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+        if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { return false }
+    }
+    true
 }
 
 /// Height of the floor or highest solid top under the body, at or below `p.y`.
@@ -97,15 +115,44 @@ pub fn update_player(mut s: State, input: Input) {
     let dt = clampf(input.dt, 0.0, MAX_DT)
     if dt <= 0.0 { return }
 
+    // Crouch toggles on press, only while grounded.
+    let crouch_pressed = input.crouch && !s.player.crouch_was
+    s.player.crouch_was = input.crouch
+    if crouch_pressed && s.player.on_ground {
+        if s.player.crouched {
+            if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+        } else {
+            s.player.crouched = true
+        }
+    }
+    // Sprinting stands up and keeps sprinting.
+    if sprinting(input) && s.player.crouched {
+        if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+    }
+    // Jumping while crouched only stands up.
+    if !input.jump { s.player.jump_spent = false }
+    let jump_ok = input.jump && s.player.on_ground && !s.player.jump_spent
+    if input.jump && s.player.crouched {
+        if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+        jump_ok = false
+        s.player.jump_spent = true
+    }
+
+    let goal: f32 = if s.player.crouched { 1.0 } else { 0.0 }
+    let crouch_step = dt / CROUCH_TIME
+    s.player.crouch_t = clampf(goal, s.player.crouch_t - crouch_step, s.player.crouch_t + crouch_step)
+
     let flat = forward_of(s.cam.yaw, 0.0)
     let side = right_of(s.cam.yaw)
     let wish = add(scale(flat, input.move_z), scale(side, input.move_x))
     let amount = length(wish)
     if amount > 1.0 { wish = scale(wish, 1.0 / amount) }
     let top: f32 = if input.aim {
-        AIM_SPEED
+        if s.player.crouched { CROUCH_AIM_SPEED } else { AIM_SPEED }
     } else if sprinting(input) {
         SPRINT_SPEED
+    } else if s.player.crouched {
+        CROUCH_SPEED
     } else {
         WALK_SPEED
     }
@@ -113,12 +160,13 @@ pub fn update_player(mut s: State, input: Input) {
     s.player.vel.x = approach(s.player.vel.x, wish.x * top, rate, dt)
     s.player.vel.z = approach(s.player.vel.z, wish.z * top, rate, dt)
 
+    let height: f32 = if s.player.crouched { CROUCH_HEIGHT } else { BODY_HEIGHT }
     let old = s.player.pos
     let next = old
-    next.x = slide_x(s.solids, next, s.player.vel.x * dt)
-    next.z = slide_z(s.solids, next, s.player.vel.z * dt)
+    next.x = slide_x(s.solids, next, s.player.vel.x * dt, height)
+    next.z = slide_z(s.solids, next, s.player.vel.z * dt, height)
 
-    if input.jump && s.player.on_ground {
+    if jump_ok {
         s.player.vel_y = JUMP_SPEED
         s.player.on_ground = false
     }
@@ -154,6 +202,11 @@ pub fn update_player(mut s: State, input: Input) {
     }
 }
 
+/// Height of the camera/aim pivot above the player's feet.
+pub fn pivot_of(p: Player) -> V3 {
+    add(p.pos, v3(0.0, lerpf(PIVOT_STAND, PIVOT_CROUCH, p.crouch_t), 0.0))
+}
+
 priv fn aim_fov(aim_t: f32) -> f32 {
     lerpf(HIP_FOV, AIM_FOV, std.f32.smoothstep(0.0, 1.0, aim_t))
 }
@@ -176,6 +229,13 @@ priv fn unobstructed(solids: Vec<Solid>, pivot: V3, desired: V3) -> V3 {
 
 pub fn update_camera(mut s: State, input: Input) {
     let dt = clampf(input.dt, 0.0, MAX_DT)
+
+    let swap_pressed = input.swap && !s.cam.swap_was
+    s.cam.swap_was = input.swap
+    if swap_pressed { s.cam.side = 0.0 - s.cam.side }
+    let side_step = dt / SIDE_TIME
+    s.cam.side_t = clampf(s.cam.side, s.cam.side_t - side_step, s.cam.side_t + side_step)
+
     // The smoothed sprint kick is whatever the last FOV had on top of the aim FOV.
     let kick = clampf(s.cam.fov - aim_fov(s.cam.aim_t), 0.0, SPRINT_FOV)
     let step = dt / AIM_TIME
@@ -192,8 +252,11 @@ pub fn update_camera(mut s: State, input: Input) {
     s.cam.right = right_of(yaw)
     s.cam.up = cross(s.cam.right, s.cam.forward)
 
-    let pivot = add(s.player.pos, v3(0.0, 1.6, 0.0))
-    let shoulder = add(scale(s.cam.right, lerpf(0.75, 0.72, t)), scale(s.cam.up, lerpf(0.25, 0.2, t)))
+    let pivot = pivot_of(s.player)
+    let shoulder = add(
+        scale(s.cam.right, lerpf(0.75, 0.72, t) * s.cam.side_t),
+        scale(s.cam.up, lerpf(0.25, 0.2, t)),
+    )
     let desired = sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
     s.cam.pos = unobstructed(s.solids, pivot, desired)
 }

@@ -1,0 +1,263 @@
+namespace shooter
+
+priv fn arsenal_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+/// Aimed, settled state holding `slot` with one motionless `kind` target
+/// `dist` metres down the aim line.
+priv fn armed_range(slot: u32, kind: u32, dist: f32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let input = arsenal_input()
+    input.slot = slot
+    input.aim = true
+    for _ in 0..30 { step(mut s, input) }
+    let pos = add(s.cam.pos, scale(s.cam.forward, dist))
+    s.targets.push(Target {
+        kind,
+        base: pos,
+        axis: v3(1.0, 0.0, 0.0),
+        span: 0.0,
+        speed: 0.0,
+        phase: 0.0,
+        pos,
+        radius: if kind == 0 { 0.6 } else { 0.4 },
+        hp: target_hp(kind),
+        down_t: 0.0,
+        flash_t: 0.0,
+    })
+    s
+}
+
+test "each weapon keeps separate ammo across switching" {
+    let s = new_state()
+    let input = arsenal_input()
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.kind == RIFLE
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    input.fire = false
+    step(mut s, input)
+
+    input.slot = 2
+    step(mut s, input)
+    assert s.weapon.kind == PISTOL
+    for _ in 0..22 { step(mut s, input) }
+    input.slot = 0
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+    input.fire = false
+    step(mut s, input)
+
+    input.slot = 3
+    step(mut s, input)
+    assert s.weapon.kind == SHOTGUN
+    for _ in 0..22 { step(mut s, input) }
+    input.slot = 0
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag - 1
+    input.fire = false
+    step(mut s, input)
+
+    input.slot = 1
+    step(mut s, input)
+    assert s.weapon.kind == RIFLE
+    assert (s.events & EV_SWITCH) != 0
+    for _ in 0..22 { step(mut s, input) }
+    input.slot = 0
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+    assert s.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag - 1
+}
+
+test "switching cancels reload and blocks fire for 0.35 s" {
+    let s = new_state()
+    let input = arsenal_input()
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    input.fire = false
+    step(mut s, input)
+    input.reload = true
+    step(mut s, input)
+    assert (s.events & EV_RELOAD) != 0
+    assert s.weapon.reload_left > 0.0
+    input.reload = false
+
+    input.slot = 2
+    step(mut s, input)
+    assert (s.events & EV_SWITCH) != 0
+    assert s.weapon.kind == PISTOL
+    assert s.weapon.reload_left <= 0.0
+    assert s.weapon.switch_left > 0.0
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+
+    // A press during the swap does nothing.
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) == 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+    input.fire = false
+    for _ in 0..15 { step(mut s, input) }
+    assert s.weapon.switch_left > 0.0
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) == 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+    input.fire = false
+    for _ in 0..6 { step(mut s, input) }
+    assert s.weapon.switch_left <= 0.0
+
+    // Well past the old rifle reload time: it was cancelled, so no refill.
+    for _ in 0..130 { step(mut s, input) }
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) != 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+}
+
+test "cycle wraps both ways" {
+    let s = new_state()
+    let input = arsenal_input()
+    input.cycle = 1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == PISTOL
+    assert (s.events & EV_SWITCH) != 0
+    input.cycle = 1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == SHOTGUN
+    input.cycle = 1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == RIFLE
+    input.cycle = -1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == SHOTGUN
+    input.cycle = -1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == PISTOL
+    input.cycle = -1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == RIFLE
+
+    // A held slot silences the cycle pulse, even when it matches the current kind.
+    input.slot = 1
+    input.cycle = 1
+    step(mut s, input)
+    input.cycle = 0
+    assert s.weapon.kind == RIFLE
+    // The slot wins when both are present.
+    input.slot = 2
+    input.cycle = -1
+    step(mut s, input)
+    input.slot = 0
+    input.cycle = 0
+    assert s.weapon.kind == PISTOL
+}
+
+test "semi fires once per held press, queued press works" {
+    let s = new_state()
+    let input = arsenal_input()
+    input.slot = 2
+    step(mut s, input)
+    for _ in 0..22 { step(mut s, input) }
+    input.slot = 0
+
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) != 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+    for _ in 0..60 { step(mut s, input) }
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+    input.fire = false
+    step(mut s, input)
+
+    // Fire again and then press during the last 0.1 s of its cooldown.
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) != 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 2
+    input.fire = false
+    for _ in 0..3 { step(mut s, input) }
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) == 0
+    assert s.weapon.queued
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 2
+    input.fire = false
+    for _ in 0..10 { step(mut s, input) }
+    assert !s.weapon.queued
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 3
+}
+
+test "shotgun uses one shell, eight pellets, and kills at close range only" {
+    let near = armed_range(3, 0, 4.0)
+    let input = arsenal_input()
+    input.aim = true
+    input.fire = true
+    step(mut near, input)
+    assert (near.events & EV_SHOTGUN) != 0
+    assert (near.events & EV_SHOT) == 0
+    assert near.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag - 1
+    assert near.tracers.len() == 8
+    assert near.targets[0].hp == 0
+    assert near.targets[0].down_t > 0.0
+
+    let far = armed_range(3, 0, 60.0)
+    step(mut far, input)
+    assert (far.events & EV_SHOTGUN) != 0
+    assert far.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag - 1
+    assert far.tracers.len() == 8
+    assert far.targets[0].down_t <= 0.0
+    assert far.targets[0].hp > 0
+}
+
+test "pistol kills a board in exactly two shots" {
+    let s = armed_range(2, 0, 10.0)
+    let input = arsenal_input()
+    input.aim = true
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) != 0
+    assert (s.events & EV_SHOT) == 0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 1
+    assert s.targets[0].hp == target_hp(0) - spec_of(PISTOL).damage
+    assert s.targets[0].down_t <= 0.0
+
+    input.fire = false
+    for _ in 0..12 { step(mut s, input) }
+    input.fire = true
+    step(mut s, input)
+    assert (s.events & EV_PISTOL) != 0
+    assert s.targets[0].hp == 0
+    assert s.targets[0].down_t > 0.0
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag - 2
+    assert (s.events & EV_KILL) != 0
+}

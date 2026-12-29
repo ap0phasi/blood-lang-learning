@@ -10,9 +10,14 @@ pub const EV_HIT: u32 = 2
 pub const EV_KILL: u32 = 4
 pub const EV_RELOAD: u32 = 8
 pub const EV_EMPTY: u32 = 16
+pub const EV_PISTOL: u32 = 32
+pub const EV_SHOTGUN: u32 = 64
+pub const EV_SWITCH: u32 = 128
 
-pub const MAG_SIZE: u32 = 30
-pub const RELOAD_TIME: f32 = 1.6
+pub const RIFLE: u32 = 0
+pub const PISTOL: u32 = 1
+pub const SHOTGUN: u32 = 2
+pub const WEAPONS: u64 = 3
 
 /// The arena floor spans -ARENA..ARENA on X and Z at y = 0.
 pub const ARENA: f32 = 30.0
@@ -34,6 +39,10 @@ pub struct Input {
     sprint: bool
     jump: bool
     reload: bool
+    crouch: bool
+    swap: bool
+    slot: u32 // 0 none, 1 rifle, 2 pistol, 3 shotgun (held)
+    cycle: i32 // -1, 0, +1 (one-frame pulse)
 }
 
 /// Axis-aligned static box (walls and crates).
@@ -49,6 +58,10 @@ pub struct Player {
     walk_phase: f32
     speed: f32 // current horizontal speed, m/s
     vel: V3 // horizontal velocity, m/s (y unused; see vel_y)
+    crouched: bool
+    crouch_t: f32 // 0 standing .. 1 crouched
+    crouch_was: bool
+    jump_spent: bool // this press already stood the player up
 }
 
 @derive(Copy)
@@ -63,19 +76,25 @@ pub struct Camera {
     right: V3
     up: V3
     fov: f32 // vertical, radians
+    side: f32 // target shoulder, +1 right / -1 left
+    side_t: f32 // smoothed shoulder
+    swap_was: bool
 }
 
 @derive(Copy)
 pub struct Weapon {
-    ammo: u32
+    kind: u32
+    ammo: [u32; 3] // one magazine per weapon
     cooldown: f32
     reload_left: f32 // > 0 while reloading
+    switch_left: f32 // > 0 while swapping weapons
     bloom: f32 // extra spread from sustained fire, radians
     spread: f32 // total current spread half-angle, radians (HUD crosshair uses it)
     flash_t: f32 // muzzle flash time left
     hit_t: f32 // hit marker time left
     kill_t: f32 // kill marker time left
     trigger_was: bool
+    queued: bool // semi-auto shot waiting for cooldown
 }
 
 @derive(Copy)

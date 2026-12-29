@@ -11,8 +11,10 @@ priv const DIGIT_W: f32 = 0.04
 priv const DIGIT_H: f32 = 0.076
 priv const DIGIT_HALF: f32 = 0.005
 priv const DIGIT_STEP: f32 = 0.058
-priv const LOW_AMMO: u32 = 5
 priv const VIGNETTE_SIDES: u64 = 32
+priv const RING_SIDES: u64 = 32
+priv const RING_HALF: f32 = 0.0022
+priv const ICON_SPACING: f32 = 0.115
 
 /// Lit segments per digit; bits 0..6 are top, upper right, lower right,
 /// bottom, lower left, upper left, middle.
@@ -20,6 +22,62 @@ priv const SEGMENTS: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07,
 
 priv fn screen(pen: Pen, x: f32, y: f32, color: V3, alpha: f32) -> Vert {
     Vert { x: x / pen.aspect, y, z: -1.0, w: 1.0, r: color.x, g: color.y, b: color.z, a: alpha }
+}
+
+priv fn screen_quad(
+    mut pen: Pen,
+    mut out: [f32],
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    x3: f32,
+    y3: f32,
+    color: V3,
+    alpha: f32,
+) {
+    let a = screen(pen, x0, y0, color, alpha)
+    let b = screen(pen, x1, y1, color, alpha)
+    let c = screen(pen, x2, y2, color, alpha)
+    let d = screen(pen, x3, y3, color, alpha)
+    emit(mut pen, mut out, a, b, c)
+    emit(mut pen, mut out, a, c, d)
+}
+
+/// A rotated screen-space rectangle centred at (cx, cy).
+priv fn rect(
+    mut pen: Pen,
+    mut out: [f32],
+    cx: f32,
+    cy: f32,
+    hw: f32,
+    hh: f32,
+    angle: f32,
+    color: V3,
+    alpha: f32,
+) {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let ux = c * hw
+    let uy = s * hw
+    let vx = 0.0 - s * hh
+    let vy = c * hh
+    screen_quad(
+        mut pen,
+        mut out,
+        cx - ux - vx,
+        cy - uy - vy,
+        cx + ux - vx,
+        cy + uy - vy,
+        cx + ux + vx,
+        cy + uy + vy,
+        cx - ux + vx,
+        cy - uy + vy,
+        color,
+        alpha,
+    )
 }
 
 /// A straight bar of half width `half` from (x0, y0) to (x1, y1).
@@ -78,9 +136,9 @@ priv fn crosshair_gap(spread: f32, fov: f32) -> f32 {
     std.f32.max(std.f32.tan(spread) / std.f32.tan(fov * 0.5), MIN_GAP)
 }
 
-priv fn draw_crosshair(mut pen: Pen, mut out: [f32], gap: f32) {
+priv fn draw_crosshair_bars(mut pen: Pen, mut out: [f32], gap: f32, bar_len: f32) {
     let near = gap
-    let far = gap + BAR_LEN
+    let far = gap + bar_len
     let w = white()
     outlined(mut pen, mut out, near, 0.0, far, 0.0, BAR_HALF, w)
     outlined(mut pen, mut out, 0.0 - near, 0.0, 0.0 - far, 0.0, BAR_HALF, w)
@@ -89,8 +147,48 @@ priv fn draw_crosshair(mut pen: Pen, mut out: [f32], gap: f32) {
     outlined(mut pen, mut out, -0.004, 0.0, 0.004, 0.0, 0.004, w)
 }
 
-priv fn draw_reload(mut pen: Pen, mut out: [f32], left: f32) {
-    let done = clampf(1.0 - left / RELOAD_TIME, 0.0, 1.0)
+priv fn draw_crosshair(mut pen: Pen, mut out: [f32], gap: f32) {
+    draw_crosshair_bars(mut pen, mut out, gap, BAR_LEN)
+}
+
+/// Shotgun: a thin ring at the true spread radius plus the centre dot.
+priv fn draw_ring_crosshair(mut pen: Pen, mut out: [f32], radius: f32) {
+    let w = white()
+    let black = v3(0.0, 0.0, 0.0)
+    for i in 0..RING_SIDES {
+        let a0 = std.f32.TAU * i.to_f32() / RING_SIDES.to_f32()
+        let a1 = std.f32.TAU * (i + 1).to_f32() / RING_SIDES.to_f32()
+        let x0 = radius * std.f32.cos(a0)
+        let y0 = radius * std.f32.sin(a0)
+        let x1 = radius * std.f32.cos(a1)
+        let y1 = radius * std.f32.sin(a1)
+        stroke(mut pen, mut out, x0, y0, x1, y1, RING_HALF + OUTLINE, black, 0.7)
+    }
+    for i in 0..RING_SIDES {
+        let a0 = std.f32.TAU * i.to_f32() / RING_SIDES.to_f32()
+        let a1 = std.f32.TAU * (i + 1).to_f32() / RING_SIDES.to_f32()
+        let x0 = radius * std.f32.cos(a0)
+        let y0 = radius * std.f32.sin(a0)
+        let x1 = radius * std.f32.cos(a1)
+        let y1 = radius * std.f32.sin(a1)
+        stroke(mut pen, mut out, x0, y0, x1, y1, RING_HALF, w, 1.0)
+    }
+    outlined(mut pen, mut out, -0.004, 0.0, 0.004, 0.0, 0.004, w)
+}
+
+priv fn draw_crosshair_for(mut pen: Pen, mut out: [f32], s: State) {
+    let gap = crosshair_gap(s.weapon.spread, s.cam.fov)
+    if s.weapon.kind == SHOTGUN {
+        draw_ring_crosshair(mut pen, mut out, gap)
+    } else if s.weapon.kind == PISTOL {
+        draw_crosshair_bars(mut pen, mut out, gap, BAR_LEN * 0.55)
+    } else {
+        draw_crosshair(mut pen, mut out, gap)
+    }
+}
+
+priv fn draw_reload(mut pen: Pen, mut out: [f32], left: f32, total: f32) {
+    let done = clampf(1.0 - left / total, 0.0, 1.0)
     outlined(mut pen, mut out, -0.15, -0.1, 0.15, -0.1, 0.01, v3(0.25, 0.27, 0.3))
     stroke(mut pen, mut out, -0.15, -0.1, -0.15 + 0.3 * done, -0.1, 0.01, white(), 1.0)
 }
@@ -140,27 +238,91 @@ priv fn number(mut pen: Pen, mut out: [f32], right: f32, y: f32, value: u32, col
     }
 }
 
-/// Ammo "n / 30" bottom right and the score top right.
-priv fn draw_counters(mut pen: Pen, mut out: [f32], ammo: u32, score: u32) {
+/// Ammo "n / mag" bottom right and the score top right.
+priv fn draw_counters(mut pen: Pen, mut out: [f32], ammo: u32, score: u32, mag: u32) {
     let right = pen.aspect - 0.08
     let bottom: f32 = -0.92
     let dim = v3(0.72, 0.75, 0.8)
-    let total = number(mut pen, mut out, right, bottom, MAG_SIZE, dim)
+    let total = number(mut pen, mut out, right, bottom, mag, dim)
     outlined(mut pen, mut out, total - 0.055, bottom, total - 0.025, bottom + DIGIT_H, 0.004, dim)
-    let color = if ammo <= LOW_AMMO { v3(1.0, 0.22, 0.15) } else { white() }
+    let sixth = mag / 6
+    let low: u32 = if sixth < 2 { 2 } else { sixth }
+    let color = if ammo <= low { v3(1.0, 0.22, 0.15) } else { white() }
     let _ = number(mut pen, mut out, total - 0.08, bottom, ammo, color)
     let _ = number(mut pen, mut out, right, 0.92 - DIGIT_H, score, v3(1.0, 0.86, 0.3))
 }
 
+/// A small quad-built silhouette for one weapon slot.
+priv fn slot_icon(mut pen: Pen, mut out: [f32], kind: u32, cx: f32, cy: f32, color: V3, alpha: f32) {
+    if kind == PISTOL {
+        rect(mut pen, mut out, cx + 0.004, cy + 0.004, 0.024, 0.0065, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.012, cy - 0.010, 0.0075, 0.014, -0.22, color, alpha)
+    } else if kind == SHOTGUN {
+        rect(mut pen, mut out, cx + 0.004, cy + 0.006, 0.045, 0.0055, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.007, cy + 0.002, 0.020, 0.008, 0.0, color, alpha)
+        rect(mut pen, mut out, cx + 0.011, cy - 0.008, 0.015, 0.0055, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.039, cy - 0.004, 0.015, 0.010, 0.10, color, alpha)
+    } else {
+        rect(mut pen, mut out, cx + 0.002, cy + 0.003, 0.047, 0.0065, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.007, cy - 0.003, 0.019, 0.008, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.036, cy - 0.004, 0.013, 0.010, 0.0, color, alpha)
+        rect(mut pen, mut out, cx - 0.010, cy - 0.014, 0.005, 0.010, -0.25, color, alpha)
+        rect(mut pen, mut out, cx - 0.034, cy - 0.012, 0.0045, 0.008, -0.35, color, alpha)
+    }
+}
+
+/// Three weapon slots with their silhouettes and digits, above the ammo.
+priv fn draw_loadout(mut pen: Pen, mut out: [f32], current: u32) {
+    let right = pen.aspect - 0.08
+    let y_icons: f32 = -0.675
+    let y_digit: f32 = -0.80
+    let bright = white()
+    let dim = v3(0.52, 0.55, 0.60)
+    for slot in 0..WEAPONS {
+        let kind = slot.to_u32()
+        let back = (WEAPONS - 1 - slot).to_f32()
+        let cx = right - 0.045 - back * ICON_SPACING
+        let on = kind == current
+        let color = if on { bright } else { dim }
+        let alpha: f32 = if on { 1.0 } else { 0.55 }
+        slot_icon(mut pen, mut out, kind, cx, y_icons, color, alpha)
+        let _ = number(mut pen, mut out, cx + 0.02, y_digit, kind + 1, color)
+    }
+}
+
+priv fn draw_blocked_x(mut pen: Pen, mut out: [f32], x: f32, y: f32, half: f32, color: V3) {
+    outlined(mut pen, mut out, x - half, y - half, x + half, y + half, 0.003, color)
+    outlined(mut pen, mut out, x - half, y + half, x + half, y - half, 0.003, color)
+}
+
+/// Marks the world point where the muzzle ray was obstructed.
+priv fn draw_blocked_marker(mut pen: Pen, mut out: [f32], point: V3) {
+    let d = sub(point, pen.eye)
+    let w = dot(d, pen.fwd)
+    if w <= 0.05 { return }
+    let x = dot(d, pen.right) * pen.sx / w
+    let y = dot(d, pen.up) * pen.sy / w
+    if x < 0.0 - pen.aspect || x > pen.aspect || y < -1.0 || y > 1.0 { return }
+    draw_blocked_x(mut pen, mut out, x, y, 0.015, v3(1.0, 0.22, 0.16))
+}
+
 priv fn draw_hud(mut pen: Pen, mut out: [f32], s: State) {
     draw_vignette(mut pen, mut out, s.cam.aim_t)
+    let spec = spec_of(s.weapon.kind)
     if s.weapon.reload_left > 0.0 {
-        draw_reload(mut pen, mut out, s.weapon.reload_left)
+        draw_reload(mut pen, mut out, s.weapon.reload_left, spec.reload_time)
     } else {
-        draw_crosshair(mut pen, mut out, crosshair_gap(s.weapon.spread, s.cam.fov))
+        draw_crosshair_for(mut pen, mut out, s)
     }
     if s.weapon.hit_t > 0.0 || s.weapon.kill_t > 0.0 {
         draw_marker(mut pen, mut out, s.weapon.kill_t > 0.0)
     }
-    draw_counters(mut pen, mut out, s.weapon.ammo, s.score)
+    if s.cam.aim_t > 0.5 || s.weapon.trigger_was || s.weapon.flash_t > 0.0 {
+        if shot_blocked(s) {
+            let blocked = blocked_shot(s)
+            draw_blocked_marker(mut pen, mut out, blocked.point)
+        }
+    }
+    draw_counters(mut pen, mut out, s.weapon.ammo[s.weapon.kind], s.score, spec.mag)
+    draw_loadout(mut pen, mut out, s.weapon.kind)
 }

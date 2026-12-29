@@ -1,0 +1,232 @@
+namespace shooter
+
+priv fn pose() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn stance_advance(mut s: State, input: Input, frames: u64) {
+    for _ in 0..frames { step(mut s, input) }
+}
+
+priv fn stance_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+test "crouch toggles only on the press edge and holding does not repeat" {
+    let s = new_state()
+    let input = pose()
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    assert s.player.crouched
+    stance_advance(mut s, input, 30)
+    assert s.player.crouched
+    input.crouch = false
+    stance_advance(mut s, input, 1)
+    assert s.player.crouched
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    assert !s.player.crouched
+    stance_advance(mut s, input, 30)
+    assert !s.player.crouched
+}
+
+test "crouching slows movement and lowers the camera and muzzle" {
+    let s = new_state()
+    let input = pose()
+    stance_advance(mut s, input, 30)
+    let cam_y = s.cam.pos.y
+    let muzzle_y = muzzle_pos(s).y
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    input.crouch = false
+    stance_advance(mut s, input, 30)
+    assert stance_near(s.player.crouch_t, 1.0)
+    assert s.cam.pos.y < cam_y - 0.3
+    assert muzzle_pos(s).y < muzzle_y - 0.3
+    input.move_z = 1.0
+    stance_advance(mut s, input, 90)
+    assert std.f32.abs(s.player.speed - 2.0) < 0.02
+    input.aim = true
+    stance_advance(mut s, input, 60)
+    assert std.f32.abs(s.player.speed - 1.6) < 0.02
+}
+
+test "jumping while crouched stands up without jumping" {
+    let s = new_state()
+    let input = pose()
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    input.crouch = false
+    stance_advance(mut s, input, 10)
+    assert s.player.crouched
+    input.jump = true
+    stance_advance(mut s, input, 1)
+    assert !s.player.crouched
+    assert s.player.on_ground
+    assert stance_near(s.player.pos.y, 0.0)
+    assert stance_near(s.player.vel_y, 0.0)
+    // Still holding the same press: no jump until it is released.
+    stance_advance(mut s, input, 10)
+    assert s.player.on_ground
+    input.jump = false
+    stance_advance(mut s, input, 1)
+    input.jump = true
+    stance_advance(mut s, input, 1)
+    assert !s.player.on_ground
+}
+
+test "sprinting stands up and reaches sprint speed" {
+    let s = new_state()
+    let input = pose()
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    input.crouch = false
+    stance_advance(mut s, input, 1)
+    assert s.player.crouched
+    input.move_z = 1.0
+    input.sprint = true
+    stance_advance(mut s, input, 60)
+    assert !s.player.crouched
+    assert s.player.speed > 6.5
+    assert stance_near(s.player.crouch_t, 0.0)
+}
+
+test "shoulder swap mirrors the camera and muzzle across the player" {
+    let s = new_state()
+    let input = pose()
+    stance_advance(mut s, input, 30)
+    let cam_dx = s.cam.pos.x - s.player.pos.x
+    let muzzle_dx = muzzle_pos(s).x - s.player.pos.x
+    assert cam_dx > 0.5
+    assert stance_near(muzzle_dx, 0.3)
+    input.swap = true
+    stance_advance(mut s, input, 1)
+    assert stance_near(s.cam.side, -1.0)
+    stance_advance(mut s, input, 30)
+    assert stance_near(s.cam.side, -1.0)
+    assert stance_near(s.cam.side_t, -1.0)
+    assert stance_near(s.cam.pos.x - s.player.pos.x, 0.0 - cam_dx)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, 0.0 - muzzle_dx)
+    input.swap = false
+    stance_advance(mut s, input, 1)
+    input.swap = true
+    stance_advance(mut s, input, 1)
+    assert stance_near(s.cam.side, 1.0)
+}
+
+/// A motionless orb downrange, with a tall box on the right shoulder's line.
+priv fn shoulder_range(side: f32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    s.cam.side = side
+    s.cam.side_t = side
+    let pos = v3(0.0, 1.8, 8.0)
+    s.targets.push(Target {
+        kind: 1,
+        base: pos,
+        axis: v3(1.0, 0.0, 0.0),
+        span: 0.0,
+        speed: 0.0,
+        phase: 0.0,
+        pos,
+        radius: 1.5,
+        hp: 1,
+        down_t: 0.0,
+        flash_t: 0.0,
+    })
+    s.solids.push(Solid {
+        min: v3(0.38, 0.0, 12.5),
+        max: v3(0.65, 3.0, 13.5),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    s
+}
+
+test "a tall box blocks the wrong shoulder and not the other" {
+    let right = shoulder_range(1.0)
+    let input = pose()
+    input.aim = true
+    stance_advance(mut right, input, 30)
+    input.fire = true
+    stance_advance(mut right, input, 1)
+    assert (right.events & EV_SHOT) != 0
+    assert (right.events & EV_HIT) == 0
+    assert right.targets[0].hp == 1
+
+    let left = shoulder_range(-1.0)
+    let firing = pose()
+    firing.aim = true
+    stance_advance(mut left, firing, 30)
+    firing.fire = true
+    stance_advance(mut left, firing, 1)
+    assert (left.events & EV_SHOT) != 0
+    assert (left.events & EV_HIT) != 0
+    assert left.targets[0].hp == 0
+}
+
+/// An orb behind a 1.1 m crate in front of the player.
+priv fn crate_range() -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let pos = v3(0.0, 1.7, 8.0)
+    s.targets.push(Target {
+        kind: 1,
+        base: pos,
+        axis: v3(1.0, 0.0, 0.0),
+        span: 0.0,
+        speed: 0.0,
+        phase: 0.0,
+        pos,
+        radius: 1.5,
+        hp: 1,
+        down_t: 0.0,
+        flash_t: 0.0,
+    })
+    s.solids.push(Solid {
+        min: v3(-2.0, 0.0, 16.2),
+        max: v3(2.0, 1.1, 16.6),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    s
+}
+
+test "a 1.1 m crate blocks a crouched shot but not a standing one" {
+    let stand = crate_range()
+    let input = pose()
+    input.aim = true
+    stance_advance(mut stand, input, 30)
+    input.fire = true
+    stance_advance(mut stand, input, 1)
+    assert (stand.events & EV_HIT) != 0
+    assert stand.targets[0].hp == 0
+
+    let low = crate_range()
+    let crouched = pose()
+    crouched.aim = true
+    crouched.crouch = true
+    stance_advance(mut low, crouched, 1)
+    crouched.crouch = false
+    stance_advance(mut low, crouched, 30)
+    assert stance_near(low.player.crouch_t, 1.0)
+    crouched.fire = true
+    stance_advance(mut low, crouched, 1)
+    assert (low.events & EV_SHOT) != 0
+    assert (low.events & EV_HIT) == 0
+    assert low.targets[0].hp == 1
+}

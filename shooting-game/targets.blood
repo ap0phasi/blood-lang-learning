@@ -12,7 +12,7 @@ pub fn update_targets(mut s: State, dt: f32) {
         t.flash_t = std.f32.max(t.flash_t - dt, 0.0)
         if t.down_t > 0.0 {
             t.down_t = std.f32.max(t.down_t - dt, 0.0)
-            if t.down_t <= 0.0 { t.hp = if t.kind == 0 { 2 } else { 1 } }
+            if t.down_t <= 0.0 { t.hp = target_hp(t.kind) }
         }
         s.targets[i] = t
     }

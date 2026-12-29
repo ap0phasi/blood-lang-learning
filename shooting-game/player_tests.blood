@@ -13,6 +13,10 @@ priv fn idle() -> Input {
         sprint: false,
         jump: false,
         reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
     }
 }
 

@@ -1,24 +1,19 @@
 namespace shooter
 
-// Automatic rifle: fire control, spread, recoil and hit resolution.
+// Fire control, spread, recoil and hit resolution for every weapon.
 
-priv const SHOT_INTERVAL: f32 = 0.11
-priv const HIP_SPREAD: f32 = 0.022
-priv const AIMED_SPREAD: f32 = 0.003
 priv const MOVE_SPREAD: f32 = 0.004 // radians per m/s
 priv const AIR_SPREAD: f32 = 0.035
-priv const BLOOM_PER_SHOT: f32 = 0.009
-priv const BLOOM_MAX: f32 = 0.035
 priv const BLOOM_DECAY: f32 = 6.0
-priv const RECOIL_PITCH: f32 = 0.018
-priv const RECOIL_YAW: f32 = 0.014
 priv const RECOIL_RETURN: f32 = 12.0
-priv const CLIMB: f32 = 0.0025
 priv const CLIMB_LIMIT: f32 = 1.2 // matches the look pitch limit
+priv const SWITCH_TIME: f32 = 0.35
+priv const QUEUE_WINDOW: f32 = 0.1
 priv const MAX_RANGE: f32 = 200.0
 priv const AIM_SLACK: f32 = 0.05
 priv const SPARK_CAP: u64 = 200
 priv const CENTRE_RADIUS: f32 = 0.18
+priv const BLOCK_RANGE: f32 = 4.0
 
 /// Nearest thing along a ray; `found` is false for a clean miss.
 @derive(Copy)
@@ -29,6 +24,7 @@ priv struct Impact {
     color: V3
     on_target: bool
     target: u64
+    solid: bool
 }
 
 priv fn ray_floor(origin: V3, dir: V3) -> Option<f32> {
@@ -55,6 +51,7 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
         color: v3(0.0, 0.0, 0.0),
         on_target: false,
         target: 0,
+        solid: false,
     }
     for b in s.solids {
         if ray_box(origin, dir, b.min, b.max) is .Some(t) {
@@ -62,6 +59,7 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
                 best.found = true
                 best.dist = t
                 best.color = b.color
+                best.solid = true
             }
         }
     }
@@ -70,6 +68,7 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
             best.found = true
             best.dist = t
             best.color = v3(0.55, 0.50, 0.42)
+            best.solid = false
         }
     }
     for i in 0..s.targets.len() {
@@ -87,6 +86,7 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
                 best.color = if target.kind == 0 { v3(1.0, 0.35, 0.2) } else { v3(0.3, 0.9, 1.0) }
                 best.on_target = true
                 best.target = i
+                best.solid = false
             }
         }
     }
@@ -94,25 +94,63 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
     best
 }
 
+/// Casts from the camera along `dir`, starting level with the player so cover
+/// behind them is ignored.
+priv fn camera_aim(s: State, dir: V3) -> Impact {
+    let pivot = pivot_of(s.player)
+    let skip = std.f32.max(dot(sub(pivot, s.cam.pos), dir), 0.0)
+    cast(s, add(s.cam.pos, scale(dir, skip)), dir, MAX_RANGE)
+}
+
+/// Re-casts from the muzzle toward the camera aim point's impact.
+priv fn muzzle_hit(s: State, muzzle: V3, aim: Impact) -> Impact {
+    let line = sub(aim.point, muzzle)
+    cast(s, muzzle, normalize(line), length(line) + AIM_SLACK)
+}
+
 /// Aims from the camera, then re-casts from the muzzle so that anything in
 /// front of the gun takes the bullet.
 priv fn trace_shot(s: State, muzzle: V3, dir: V3) -> Impact {
-    // Start level with the player so cover behind them is ignored.
-    let pivot = add(s.player.pos, v3(0.0, 1.6, 0.0))
-    let skip = std.f32.max(dot(sub(pivot, s.cam.pos), dir), 0.0)
-    let aim = cast(s, add(s.cam.pos, scale(dir, skip)), dir, MAX_RANGE)
-    let line = sub(aim.point, muzzle)
-    let real = cast(s, muzzle, normalize(line), length(line) + AIM_SLACK)
+    let aim = camera_aim(s, dir)
+    let real = muzzle_hit(s, muzzle, aim)
     // A muzzle miss means nothing is in the way; rounding at an edge must not
     // lose what the crosshair was on.
     if real.found { real } else { aim }
 }
 
+/// The obstruction that makes the shot blocked, or found=false when clear.
+/// Only a nearby solid within `BLOCK_RANGE` of the muzzle counts; hits on a
+/// target or the floor are never obstructions.
+priv fn blocked_shot(s: State) -> Impact {
+    let aim = camera_aim(s, s.cam.forward)
+    let muzzle = muzzle_at(s, s.cam.yaw)
+    let real = muzzle_hit(s, muzzle, aim)
+    let clear = Impact {
+        found: false,
+        dist: 0.0,
+        point: aim.point,
+        color: v3(0.0, 0.0, 0.0),
+        on_target: false,
+        target: 0,
+        solid: false,
+    }
+    if !real.found || !real.solid { return clear }
+    if real.dist > BLOCK_RANGE { return clear }
+    let aim_dist = length(sub(aim.point, muzzle))
+    if real.dist + 0.3 < aim_dist { real } else { clear }
+}
+
+/// True when the muzzle is obstructed well short of the camera's aim point.
+pub fn shot_blocked(s: State) -> bool {
+    blocked_shot(s).found
+}
+
 priv fn spread_of(s: State) -> f32 {
+    let spec = spec_of(s.weapon.kind)
     let aim = s.cam.aim_t
     let air: f32 = if s.player.on_ground { 0.0 } else { AIR_SPREAD }
     let moving = (s.player.speed * MOVE_SPREAD + air) * lerpf(1.0, 0.4, aim)
-    lerpf(HIP_SPREAD, AIMED_SPREAD, aim) + moving + s.weapon.bloom
+    lerpf(spec.hip_spread, spec.aim_spread, aim) + moving + s.weapon.bloom
 }
 
 /// A random unit direction within `spread` radians of the view direction.
@@ -136,14 +174,16 @@ priv fn burst(mut s: State, point: V3, back: V3, color: V3, count: u32) {
     }
 }
 
-priv fn damage(mut s: State, impact: Impact) {
+priv fn damage(mut s: State, impact: Impact, amount: u32) {
     let i = impact.target
     let target = s.targets[i]
-    target.hp -= 1
+    // A target already killed by an earlier pellet takes no more hits.
+    if target.down_t > 0.0 { return }
     target.flash_t = 0.12
     s.events |= EV_HIT
     s.weapon.hit_t = 0.12
-    if target.hp == 0 {
+    if target.hp <= amount {
+        target.hp = 0
         target.down_t = 2.5
         s.events |= EV_KILL
         s.weapon.kill_t = 0.3
@@ -155,34 +195,80 @@ priv fn damage(mut s: State, impact: Impact) {
             s.score += 150
         }
         burst(mut s, target.pos, v3(0.0, 1.0, 0.0), impact.color, 16)
+    } else {
+        target.hp -= amount
     }
     s.targets[i] = target
 }
 
 priv fn shoot(mut s: State) {
-    s.weapon.ammo -= 1
+    let spec = spec_of(s.weapon.kind)
+    let kind = s.weapon.kind
+    s.weapon.ammo[kind] -= 1
     s.weapon.flash_t = 0.05
-    s.events |= EV_SHOT
-    let dir = scatter(mut s, s.weapon.spread)
+    s.events |= spec.event
     // Snap to face the shot so the muzzle is never behind the player.
     s.player.body_yaw = s.cam.yaw
     let muzzle = muzzle_pos(s)
-    let impact = trace_shot(s, muzzle, dir)
-    s.tracers.push(Tracer { a: muzzle, b: impact.point, life: 0.07 })
-    if impact.found {
-        burst(mut s, impact.point, normalize(sub(muzzle, impact.point)), impact.color, 6)
-        if impact.on_target { damage(mut s, impact) }
+    let sparks: u32 = if kind == SHOTGUN { 2 } else { 6 }
+    for _ in 0..spec.pellets {
+        let dir = scatter(mut s, s.weapon.spread)
+        let impact = trace_shot(s, muzzle, dir)
+        s.tracers.push(Tracer { a: muzzle, b: impact.point, life: 0.07 })
+        if impact.found {
+            burst(mut s, impact.point, normalize(sub(muzzle, impact.point)), impact.color, sparks)
+            if impact.on_target { damage(mut s, impact, spec.damage) }
+        }
     }
     let kick = lerpf(1.0, 0.5, s.cam.aim_t)
-    s.weapon.bloom = std.f32.min(s.weapon.bloom + BLOOM_PER_SHOT * kick, BLOOM_MAX)
-    s.cam.recoil_pitch += RECOIL_PITCH * kick
-    s.cam.recoil_yaw += (rand01(mut s.seed) - 0.5) * RECOIL_YAW * kick
-    s.cam.pitch = std.f32.min(s.cam.pitch + CLIMB * kick, CLIMB_LIMIT)
+    s.weapon.bloom = std.f32.min(s.weapon.bloom + spec.bloom_per_shot * kick, spec.bloom_max)
+    s.cam.recoil_pitch += spec.recoil_pitch * kick
+    s.cam.recoil_yaw += (rand01(mut s.seed) - 0.5) * spec.recoil_yaw * kick
+    s.cam.pitch = std.f32.min(s.cam.pitch + spec.climb * kick, CLIMB_LIMIT)
 }
 
 priv fn start_reload(mut s: State) {
-    s.weapon.reload_left = RELOAD_TIME
+    let spec = spec_of(s.weapon.kind)
+    s.weapon.reload_left = spec.reload_time
+    s.weapon.queued = false
     s.events |= EV_RELOAD
+}
+
+/// Maps an input slot (1..3) to a weapon kind.
+priv fn kind_of_slot(slot: u32) -> u32 { slot - 1 }
+
+/// Applies a weapon switch when the held slot picks another weapon, or (with
+/// no slot held) when a cycle pulse arrives.
+priv fn switch_weapon(mut s: State, input: Input) {
+    let cur = s.weapon.kind
+    let slot = input.slot
+    let next = cur
+    let change = false
+    if slot != 0 {
+        if slot <= WEAPONS.to_u32() {
+            let want = kind_of_slot(slot)
+            if want != cur {
+                next = want
+                change = true
+            }
+        }
+    } else if input.cycle != 0 {
+        let count = WEAPONS.to_u32()
+        if input.cycle > 0 {
+            next = if cur + 1 >= count { 0 } else { cur + 1 }
+        } else {
+            next = if cur == 0 { count - 1 } else { cur - 1 }
+        }
+        change = true
+    }
+    if change {
+        s.weapon.kind = next
+        s.weapon.switch_left = SWITCH_TIME
+        s.events |= EV_SWITCH
+        s.weapon.reload_left = 0.0
+        s.weapon.queued = false
+        s.weapon.bloom = 0.0
+    }
 }
 
 pub fn update_weapon(mut s: State, input: Input) {
@@ -193,6 +279,8 @@ pub fn update_weapon(mut s: State, input: Input) {
     s.weapon.bloom = approach(s.weapon.bloom, 0.0, BLOOM_DECAY, dt)
     s.cam.recoil_pitch = approach(s.cam.recoil_pitch, 0.0, RECOIL_RETURN, dt)
     s.cam.recoil_yaw = approach(s.cam.recoil_yaw, 0.0, RECOIL_RETURN, dt)
+    s.weapon.switch_left = std.f32.max(s.weapon.switch_left - dt, 0.0)
+    switch_weapon(mut s, input)
     s.weapon.spread = spread_of(s)
 
     let held = s.weapon.trigger_was
@@ -202,20 +290,37 @@ pub fn update_weapon(mut s: State, input: Input) {
 
     if s.weapon.reload_left > 0.0 {
         s.weapon.reload_left = std.f32.max(s.weapon.reload_left - dt, 0.0)
-        if s.weapon.reload_left <= 0.0 { s.weapon.ammo = MAG_SIZE }
+        if s.weapon.reload_left <= 0.0 {
+            s.weapon.ammo[s.weapon.kind] = spec_of(s.weapon.kind).mag
+        }
     }
-    if input.fire && !held && s.weapon.ammo == 0 { s.events |= EV_EMPTY }
+    if s.weapon.switch_left > 0.0 { return }
+
+    let spec = spec_of(s.weapon.kind)
+    let ammo = s.weapon.ammo[s.weapon.kind]
+    if input.fire && !held && ammo == 0 { s.events |= EV_EMPTY }
     if s.weapon.reload_left > 0.0 { return }
 
-    let dry = s.weapon.ammo == 0 && input.fire
-    if dry || (input.reload && s.weapon.ammo < MAG_SIZE) {
+    let dry = ammo == 0 && input.fire
+    if dry || (input.reload && ammo < spec.mag) {
         start_reload(mut s)
         return
     }
-    if input.fire && carry <= 0.0 && s.weapon.ammo > 0 {
-        shoot(mut s)
-        // While held, carry the overshoot so the rate does not depend on frames.
-        let over = if held { std.f32.max(carry, 0.0 - dt) } else { 0.0 }
-        s.weapon.cooldown = SHOT_INTERVAL + over
+    if spec.auto {
+        if input.fire && carry <= 0.0 && ammo > 0 {
+            shoot(mut s)
+            // While held, carry the overshoot so the rate does not depend on frames.
+            let over = if held { std.f32.max(carry, 0.0 - dt) } else { 0.0 }
+            s.weapon.cooldown = spec.interval + over
+        }
+    } else {
+        let pressed = input.fire && !held
+        if pressed && carry > 0.0 && s.weapon.cooldown <= QUEUE_WINDOW { s.weapon.queued = true }
+        let wants = pressed || s.weapon.queued
+        if wants && carry <= 0.0 && ammo > 0 {
+            shoot(mut s)
+            s.weapon.cooldown = spec.interval
+            s.weapon.queued = false
+        }
     }
 }

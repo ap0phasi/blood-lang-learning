@@ -24,8 +24,12 @@
     <tr><td>WASD</td><td>Move</td></tr>
     <tr><td>Shift</td><td>Sprint</td></tr>
     <tr><td>Space</td><td>Jump</td></tr>
+    <tr><td>C</td><td>Crouch</td></tr>
+    <tr><td>V or middle mouse</td><td>Swap shoulder</td></tr>
     <tr><td>Right mouse (or Q to toggle)</td><td>Aim</td></tr>
     <tr><td>Left mouse</td><td>Fire</td></tr>
+    <tr><td>1 / 2 / 3</td><td>Rifle / pistol / shotgun</td></tr>
+    <tr><td>Mouse wheel</td><td>Cycle weapon</td></tr>
     <tr><td>R</td><td>Reload</td></tr>
     <tr><td>Esc</td><td>Pause</td></tr>
   </table>
@@ -38,14 +42,16 @@
 const WASM = "__WASM_BASE64__";
 const MAX_VERTS = 30000, VERT_FLOATS = 8;
 const FIRE = 1, AIM = 2, SPRINT = 4, JUMP = 8, RELOAD = 16;
+const CROUCH = 32, SWAP = 64, SLOT1 = 128, SLOT2 = 256, SLOT3 = 512;
 
 const canvas = document.getElementById("view");
 const overlay = document.getElementById("overlay");
 const query = new URLSearchParams(location.search);
 const demo = query.has("demo");
 
-const held = new Set(), tapped = new Set();
-let mouseX = 0, mouseY = 0, toggleAim = false, dead = false;
+const held = new Set(), seen = new Set();
+const queued = new Map();
+let mouseX = 0, mouseY = 0, wheel = 0, toggleAim = false, dead = false;
 let audio = null;
 
 function fail(err) {
@@ -57,9 +63,23 @@ function fail(err) {
 
 function locked() { return document.pointerLockElement === canvas; }
 
-function release() { held.clear(); tapped.clear(); mouseX = mouseY = 0; }
+function release() { held.clear(); seen.clear(); queued.clear(); mouseX = mouseY = wheel = 0; }
 
-function press(code) { held.add(code); tapped.add(code); }
+// Each press needs its own frame down with a frame up before it, so Blood's
+// edge detection sees quick taps and press-release-press bursts between frames.
+function press(code) {
+  if (held.has(code)) return;
+  held.add(code);
+  queued.set(code, (queued.get(code) || 0) + 1);
+}
+
+// event.buttons is the ground truth for which mouse buttons are still down;
+// drop anything whose bit is missing so a dropped mouseup cannot stick.
+function reconcileButtons(e) {
+  if (!(e.buttons & 1)) held.delete("Mouse0");
+  if (!(e.buttons & 2)) held.delete("Mouse2");
+  if (!(e.buttons & 4)) held.delete("Mouse1");
+}
 
 function plainLock() {
   const p = canvas.requestPointerLock();
@@ -86,6 +106,7 @@ document.addEventListener("pointerlockchange", () => {
 });
 window.addEventListener("blur", release);
 document.addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
 document.addEventListener("keydown", e => {
   if (!locked()) return;
   e.preventDefault();
@@ -95,35 +116,73 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("keyup", e => held.delete(e.code));
 document.addEventListener("mousedown", e => {
+  if (e.button === 1) e.preventDefault();
+  reconcileButtons(e);
   if (!locked()) return;
   e.preventDefault();
   press("Mouse" + e.button);
 });
-document.addEventListener("mouseup", e => held.delete("Mouse" + e.button));
+document.addEventListener("mouseup", e => {
+  held.delete("Mouse" + e.button);
+  reconcileButtons(e);
+});
 document.addEventListener("mousemove", e => {
+  reconcileButtons(e);
   if (!locked()) return;
   mouseX += e.movementX;
   mouseY += e.movementY;
 });
+document.addEventListener("wheel", e => {
+  if (!locked()) return;
+  e.preventDefault();
+  wheel += e.deltaY; // positive (wheel down) cycles to the next weapon
+}, { passive: false });
 
-function down(...codes) { return codes.some(c => held.has(c) || tapped.has(c)); }
-
-// Writes the 7 input floats g_frame expects.
+// Writes the 8 input floats g_frame expects.
 function readInput(into, dt, aspect) {
   const active = demo || locked();
-  let buttons = 0, x = 0, z = 0;
+  const codes = new Set();
+  for (const c of held) codes.add(c);
+  for (const c of seen) codes.add(c);
+  for (const c of queued.keys()) codes.add(c);
+  const downNow = new Set();
+  if (active) {
+    for (const c of codes) {
+      const q = queued.get(c) || 0;
+      if (seen.has(c)) {
+        // Stay down while held, but leave one frame up before a new press.
+        if (q === 0 && held.has(c)) downNow.add(c);
+      } else if (q > 0) {
+        downNow.add(c);
+        if (q > 1) queued.set(c, q - 1);
+        else queued.delete(c);
+      } else if (held.has(c)) {
+        downNow.add(c);
+      }
+    }
+  }
+  const down = (...codes) => active && codes.some(c => downNow.has(c));
+  let buttons = 0, x = 0, z = 0, cycle = 0;
   if (active) {
     if (down("Mouse0") || (demo && query.get("fire") === "1")) buttons |= FIRE;
     if (down("Mouse2") || toggleAim || (demo && query.get("aim") === "1")) buttons |= AIM;
     if (down("ShiftLeft", "ShiftRight")) buttons |= SPRINT;
     if (down("Space")) buttons |= JUMP;
     if (down("KeyR")) buttons |= RELOAD;
+    if (down("KeyC")) buttons |= CROUCH;
+    if (down("KeyV", "Mouse1")) buttons |= SWAP;
+    if (down("Digit1")) buttons |= SLOT1;
+    if (down("Digit2")) buttons |= SLOT2;
+    if (down("Digit3")) buttons |= SLOT3;
+    if (wheel) cycle = wheel > 0 ? 1 : -1;
     x = down("KeyD") - down("KeyA");
     z = down("KeyW") - down("KeyS");
   }
-  into.set([active ? dt : 0, aspect, mouseX, mouseY, x, z, buttons]);
-  tapped.clear();
-  mouseX = mouseY = 0;
+  into.set([active ? dt : 0, aspect, mouseX, mouseY, x, z, buttons, cycle]);
+  seen.clear();
+  for (const c of downNow) seen.add(c);
+  if (!active) queued.clear();
+  mouseX = mouseY = wheel = 0;
 }
 
 function setupGl() {
@@ -181,7 +240,7 @@ async function start() {
 
   const game = e.g_new();
   if (!game) throw new Error("The game state could not be created.");
-  const inputAt = alloc(7);
+  const inputAt = alloc(8);
   const vertsAt = alloc(MAX_VERTS * VERT_FLOATS);
 
   const sounds = [];
@@ -190,7 +249,7 @@ async function start() {
     audio = new Audio();
     const capacity = audio.sampleRate * 2;
     const soundAt = alloc(capacity);
-    for (let kind = 0; kind < 5; kind++) {
+    for (let kind = 0; kind < 8; kind++) {
       const count = e.g_sound(kind, audio.sampleRate, soundAt, capacity) >>> 0;
       if (!count) continue;
       const buffer = audio.createBuffer(1, count, audio.sampleRate);
@@ -224,8 +283,8 @@ async function start() {
       const dt = last === null ? 0 : Math.min(Math.max((now - last) / 1000, 0), 0.05);
       last = now;
 
-      readInput(view(inputAt, 7), dt, width / height);
-      const count = e.g_frame(game, inputAt, 7, vertsAt, MAX_VERTS * VERT_FLOATS) >>> 0;
+      readInput(view(inputAt, 8), dt, width / height);
+      const count = e.g_frame(game, inputAt, 8, vertsAt, MAX_VERTS * VERT_FLOATS) >>> 0;
       if (!count) throw new Error("The game produced no frame.");
 
       gl.viewport(0, 0, width, height);

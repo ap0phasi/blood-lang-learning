@@ -3,7 +3,7 @@ namespace shooter
 priv const BUFFER: u64 = 240_000 // 30000 vertices of 8 floats
 
 priv fn host_input(dt: f32, buttons: f32) -> Vec<f32> {
-    let input: Vec<f32> = [dt, 1.777, 0.0, 0.0, 0.0, 0.0, buttons]
+    let input: Vec<f32> = [dt, 1.777, 0.0, 0.0, 0.0, 0.0, buttons, 0.0]
     input
 }
 
@@ -45,7 +45,7 @@ test "short input is refused and non-finite input is harmless" {
     assert g_frame(h, short, mut out) == 0
     let nan = std.f32.NAN
     let inf = std.f32.INFINITY
-    let wild: Vec<f32> = [nan, inf, nan, inf, nan, inf, nan]
+    let wild: Vec<f32> = [nan, inf, nan, inf, nan, inf, nan, inf]
     let count = g_frame(h, wild, mut out)
     assert count > 0
     for i in 0..count.to_u64() * 8 {
@@ -55,7 +55,7 @@ test "short input is refused and non-finite input is harmless" {
 
 test "every sound is audible and within range" {
     let out = Vec.filled<f32>(96_000, 0.0)
-    for kind in 0..5 {
+    for kind in 0..8 {
         let count = g_sound(kind.to_u32(), 48_000, mut out).to_u64()
         assert count > 0
         assert count <= out.len()
@@ -68,9 +68,21 @@ test "every sound is audible and within range" {
     }
 }
 
+test "pistol, shotgun and switch sounds have the right character" {
+    let out = Vec.filled<f32>(96_000, 0.0)
+    let rifle = g_sound(0, 48_000, mut out).to_u64()
+    let pistol = g_sound(5, 48_000, mut out).to_u64()
+    assert pistol > 0 && pistol < rifle
+    let shotgun = g_sound(6, 48_000, mut out).to_u64()
+    assert shotgun > 21_600 // at least 0.45 s: the boom plus the pump
+    assert shotgun <= 48_000 // at most 1 s
+    let switching = g_sound(7, 48_000, mut out).to_u64()
+    assert switching > 0 && switching <= 48_000
+}
+
 test "sounds respect the buffer, the kind and the rate" {
     let out = Vec.filled<f32>(16, 0.0)
     assert g_sound(3, 48_000, mut out) == 16
-    assert g_sound(5, 48_000, mut out) == 0
+    assert g_sound(8, 48_000, mut out) == 0
     assert g_sound(0, 0, mut out) == 0
 }

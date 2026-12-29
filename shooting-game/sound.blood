@@ -1,7 +1,7 @@
 namespace shooter
 
 // Synthesised effects, one per event bit: 0 shot, 1 hit, 2 kill, 3 reload,
-// 4 empty.
+// 4 empty, 5 pistol, 6 shotgun, 7 weapon switch.
 
 priv const MAX_RATE: u32 = 384_000
 priv const FADE: f32 = 0.005 // seconds faded out at the end of a sound
@@ -13,6 +13,9 @@ priv fn seconds_of(kind: u32) -> f32 {
         2 => 0.4
         3 => 1.4
         4 => 0.06
+        5 => 0.11
+        6 => 0.88
+        7 => 0.18
         _ => 0.0
     }
 }
@@ -40,6 +43,33 @@ priv fn click(t: f32, noise: f32, hz: f32) -> f32 {
     (0.3 * noise + 0.2 * tone(hz, t)) * decay(t, 110.0)
 }
 
+/// Pistol: a sharp, short crack that sits higher than the rifle.
+priv fn pistol(t: f32, noise: f32, smooth: f32) -> f32 {
+    let crack = (0.42 * noise + 0.42 * smooth) * decay(t, 58.0)
+    let ping = tone(1750.0, t) * decay(t, 80.0)
+    let thump = tone(255.0 - 760.0 * t, t) * decay(t, 34.0)
+    0.5 * crack + 0.18 * ping + 0.3 * thump
+}
+
+/// Softer mechanical clack for the shotgun pump and the weapon switch.
+priv fn clack(t: f32, noise: f32, hz: f32) -> f32 {
+    (0.35 * noise + 0.25 * tone(hz, t)) * decay(t, 60.0)
+}
+
+/// Shotgun: a big low boom, with the pump worked about 0.45 s later.
+priv fn shotgun(t: f32, noise: f32, smooth: f32) -> f32 {
+    let roar = (0.5 * smooth + 0.35 * noise) * decay(t, 11.0)
+    let thump = tone(82.0 - 80.0 * t, t) * decay(t, 9.0)
+    let back = clack(t - 0.45, noise, 620.0)
+    let forward = clack(t - 0.57, noise, 880.0)
+    0.62 * roar + 0.5 * thump + 0.55 * back + 0.45 * forward
+}
+
+/// Weapon switch: a soft click followed closely by a lighter clack.
+priv fn swap_sound(t: f32, noise: f32) -> f32 {
+    0.7 * clack(t, noise, 720.0) + 0.55 * clack(t - 0.07, noise, 1100.0)
+}
+
 priv fn sample(kind: u32, t: f32, noise: f32, smooth: f32) -> f32 {
     match kind {
         0 => shot(t, noise, smooth)
@@ -47,6 +77,9 @@ priv fn sample(kind: u32, t: f32, noise: f32, smooth: f32) -> f32 {
         2 => chime(t)
         3 => click(t - 0.15, noise, 1300.0) + click(t - 1.15, noise, 2100.0)
         4 => 0.7 * click(t, noise, 2600.0)
+        5 => pistol(t, noise, smooth)
+        6 => shotgun(t, noise, smooth)
+        7 => swap_sound(t, noise)
         _ => 0.0
     }
 }

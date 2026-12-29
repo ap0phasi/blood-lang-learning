@@ -3,13 +3,18 @@ namespace shooter
 // The host boundary: the four functions web/shell.html calls. The state lives
 // in `std.hot` behind an opaque handle; a bad handle answers 0.
 
-// Input floats: dt, aspect, mouse_dx, mouse_dy, move_x, move_z, buttons.
-priv const INPUT_LEN: u64 = 7
+// Input floats: dt, aspect, mouse_dx, mouse_dy, move_x, move_z, buttons, cycle.
+priv const INPUT_LEN: u64 = 8
 priv const BTN_FIRE: u32 = 1
 priv const BTN_AIM: u32 = 2
 priv const BTN_SPRINT: u32 = 4
 priv const BTN_JUMP: u32 = 8
 priv const BTN_RELOAD: u32 = 16
+priv const BTN_CROUCH: u32 = 32
+priv const BTN_SWAP: u32 = 64
+priv const BTN_SLOT1: u32 = 128
+priv const BTN_SLOT2: u32 = 256
+priv const BTN_SLOT3: u32 = 512
 
 priv fn finite(x: f32) -> f32 {
     if std.f32.is_finite(x) { x } else { 0.0 }
@@ -17,6 +22,17 @@ priv fn finite(x: f32) -> f32 {
 
 priv fn decode(input: [f32]) -> Input {
     let buttons = finite(input[6]).to_u32_sat()
+    let slot: u32 = if (buttons & BTN_SLOT1) != 0 {
+        1
+    } else if (buttons & BTN_SLOT2) != 0 {
+        2
+    } else if (buttons & BTN_SLOT3) != 0 {
+        3
+    } else {
+        0
+    }
+    let turn = finite(input[7])
+    let cycle: i32 = if turn > 0.0 { 1 } else if turn < 0.0 { -1 } else { 0 }
     Input {
         dt: finite(input[0]),
         aspect: finite(input[1]),
@@ -29,6 +45,10 @@ priv fn decode(input: [f32]) -> Input {
         sprint: (buttons & BTN_SPRINT) != 0,
         jump: (buttons & BTN_JUMP) != 0,
         reload: (buttons & BTN_RELOAD) != 0,
+        crouch: (buttons & BTN_CROUCH) != 0,
+        swap: (buttons & BTN_SWAP) != 0,
+        slot,
+        cycle,
     }
 }
 
