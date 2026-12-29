@@ -126,6 +126,26 @@ test "facing away cannot scramble" {
     assert !s.player.on_ground
 }
 
+test "facing about 57 degrees off the wall normal still scrambles" {
+    let s = cl_ledge(1.1)
+    s.player.body_yaw = 1.0
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(s.player.body_yaw, 0.0)
+}
+
+test "facing past 0.35 dot does not scramble" {
+    let s = cl_ledge(1.1)
+    s.player.body_yaw = 1.3
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+}
+
 test "movement wish facing the wall starts a scramble" {
     let s = cl_ledge(1.1)
     s.player.body_yaw = std.f32.PI
@@ -269,6 +289,44 @@ test "mount from top, go down and step off" {
     assert cl_near(s.player.pos.z, 0.0 - 0.4)
 }
 
+test "oblique ladder approach mounts while parallel movement does not" {
+    let s = cl_ladder(2.4)
+    s.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
+    let input = cl_input()
+    input.move_x = 0.893
+    input.move_z = 0.45
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_LADDER
+
+    let side = cl_ladder(2.4)
+    side.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
+    let parallel = cl_input()
+    parallel.move_x = 1.0
+    step(mut side, parallel)
+    assert side.climb.mode == CLIMB_NONE
+}
+
+test "oblique top approach mounts while parallel movement does not" {
+    let s = cl_ladder(2.4)
+    s.player.pos = v3(0.0, 2.4, 0.0 - 1.3)
+    s.player.on_ground = true
+    s.cam.yaw = std.f32.PI
+    let input = cl_input()
+    input.move_x = 0.893
+    input.move_z = 0.45
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_MOUNT
+
+    let side = cl_ladder(2.4)
+    side.player.pos = v3(0.0, 2.4, 0.0 - 1.3)
+    side.player.on_ground = true
+    side.cam.yaw = std.f32.PI
+    let parallel = cl_input()
+    parallel.move_x = 1.0
+    step(mut side, parallel)
+    assert side.climb.mode == CLIMB_NONE
+}
+
 test "jump bails from ladder and latch blocks held remount" {
     let s = cl_ladder(2.4)
     s.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
@@ -338,9 +396,23 @@ test "3.2 m ledge scrambles from a midair press near the apex" {
     assert cl_near(s.player.pos.z, 0.0 - 1.45)
 }
 
-test "midair scramble needs more than 0.95 m above the feet" {
+test "midair 0.9 m ledge scrambles with a fresh jump press" {
+    let s = cl_ledge(1.8)
+    s.player.pos = v3(0.0, 0.9, 0.0 - 0.5)
+    s.player.on_ground = false
+    s.player.vel_y = 0.0
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(s.climb.dur, 0.25 + 0.45 * 0.9)
+    assert cl_near(s.climb.to.y, 1.8)
+    assert s.player.jump_spent
+}
+
+test "midair scramble needs at least 0.2 m above the feet" {
     let s = cl_ledge(1.1)
-    s.player.pos = v3(0.0, 0.2, 0.0 - 0.5)
+    s.player.pos = v3(0.0, 1.0, 0.0 - 0.5)
     s.player.on_ground = false
     s.player.vel_y = 0.0
     let input = cl_input()
@@ -350,7 +422,7 @@ test "midair scramble needs more than 0.95 m above the feet" {
     assert s.player.jump_spent
     assert !s.player.on_ground
     assert s.player.vel_y < 0.0
-    assert s.player.pos.y < 0.2
+    assert s.player.pos.y < 1.0
 }
 
 test "midair press with no ledge does not double jump or jump on landing" {

@@ -8,7 +8,9 @@ priv const CL_CROUCH_TIME: f32 = 0.15
 priv const CL_STRIDE: f32 = 4.0 // matches player walk_phase rate
 priv const CLIMB_SPEED: f32 = 2.2
 priv const MIN_SCRAMBLE_H: f32 = 0.95
+priv const MID_SCRAMBLE_MIN_H: f32 = 0.2
 priv const MAX_SCRAMBLE_H: f32 = 2.6
+priv const FACE_DOT: f32 = 0.35
 priv const SIDE_REACH: f32 = 0.7
 priv const LAND_IN: f32 = 0.45
 priv const RISE_OUT: f32 = 0.35
@@ -134,7 +136,7 @@ pub fn try_start_auto(mut s: State, input: Input, wish: V3) -> bool {
         let dz = p.z - sz
         if std.f32.hypot(dx, dz) > GRAB_DIST { continue }
         let inward = v3(0.0 - l.normal.x, 0.0, 0.0 - l.normal.z)
-        if dot(wish, inward) <= 0.6 { continue }
+        if dot(wish, inward) <= FACE_DOT { continue }
         enter_ladder(mut s, i)
         if input.jump { s.player.jump_spent = true }
         return true
@@ -148,7 +150,7 @@ pub fn try_start_auto(mut s: State, input: Input, wish: V3) -> bool {
         let tangent = v3(0.0 - l.normal.z, 0.0, l.normal.x)
         let lateral = rel.x * tangent.x + rel.z * tangent.z
         if std.f32.abs(lateral) > GRAB_DIST { continue }
-        if dot(wish, l.normal) <= 0.6 { continue }
+        if dot(wish, l.normal) <= FACE_DOT { continue }
         let from = p
         let upper = v3(sx_of(l), l.top - LADDER_TOP_DROP, sz_of(l))
         s.climb.mode = CLIMB_MOUNT
@@ -207,7 +209,8 @@ pub fn try_start_scramble(mut s: State, input: Input, wish: V3) -> bool {
     for si in 0..s.solids.len() {
         let b = s.solids[si]
         let h = b.max.y - p.y
-        if h <= MIN_SCRAMBLE_H || h > MAX_SCRAMBLE_H { continue }
+        let too_low = if s.player.on_ground { h <= MIN_SCRAMBLE_H } else { h < MID_SCRAMBLE_MIN_H }
+        if too_low || h > MAX_SCRAMBLE_H { continue }
         if b.min.y > p.y + 0.5 { continue }
         for fi in 0..4 {
             let n = face_normal(fi)
@@ -215,7 +218,7 @@ pub fn try_start_scramble(mut s: State, input: Input, wish: V3) -> bool {
             if d < 0.0 || d > SIDE_REACH { continue }
             if !in_face_span(b, n, p) { continue }
             let inward = v3(0.0 - n.x, 0.0, 0.0 - n.z)
-            if dot(facing, inward) <= 0.6 { continue }
+            if dot(facing, inward) <= FACE_DOT { continue }
             let landing = v3(p.x - n.x * (d + LAND_IN), b.max.y, p.z - n.z * (d + LAND_IN))
             if !over_top(b, landing) { continue }
             if !standing_room(s.solids, landing) { continue }
