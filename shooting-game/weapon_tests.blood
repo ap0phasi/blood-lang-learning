@@ -315,15 +315,15 @@ test "first three rifle shots climb exactly as before" {
     assert shots == 3
 }
 
-test "holding a full rifle magazine climbs about 0.28 hip and 0.18 aimed" {
-    assert spec_of(RIFLE).climb_max == 0.011
+test "holding a full rifle magazine climbs about 0.34 hip and 0.22 aimed" {
+    assert spec_of(RIFLE).climb_max == 0.0135
 
     let hip = new_state()
     let input = still()
     input.fire = true
     hold_rifle_until_empty(mut hip, input)
     assert hip.weapon.ammo[RIFLE] == 0
-    assert std.f32.abs(hip.cam.pitch - 0.28) < 0.02
+    assert std.f32.abs(hip.cam.pitch - 0.34) < 0.02
 
     let aimed = new_state()
     let aim = still()
@@ -335,7 +335,7 @@ test "holding a full rifle magazine climbs about 0.28 hip and 0.18 aimed" {
     fire.fire = true
     hold_rifle_until_empty(mut aimed, fire)
     assert aimed.weapon.ammo[RIFLE] == 0
-    assert std.f32.abs(aimed.cam.pitch - 0.18) < 0.02
+    assert std.f32.abs(aimed.cam.pitch - 0.22) < 0.02
 }
 
 test "releasing for 0.4 s resets the rifle ramp" {
@@ -381,24 +381,127 @@ test "repeated three-shot bursts climb much less than holding fire" {
     assert bursts.cam.pitch < held.cam.pitch * 0.5
 }
 
-test "pistol and shotgun climb per shot is unchanged" {
-    let rifle_spec = spec_of(RIFLE)
-    assert rifle_spec.climb == 0.0025
-    assert rifle_spec.climb_max == 0.011
+/// Fires a semi-auto magazine at its max rate, toggling the trigger so every
+/// round gets a fresh press.
+priv fn hold_semi_until_empty(mut s: State, input: Input, kind: u32) {
+    let trigger = input
+    for _ in 0..2000 {
+        if s.weapon.ammo[kind] == 0 { break }
+        trigger.fire = !trigger.fire
+        step(mut s, trigger)
+    }
+}
 
-    let pistol = new_state()
-    pistol.weapon.kind = PISTOL
+test "pistol first three shots climb 0.014 each at hip" {
+    let s = new_state()
+    s.weapon.kind = PISTOL
+    let spec = spec_of(PISTOL)
+    assert spec.climb == 0.014
+    assert spec.climb_max == 0.032
+    let input = still()
+    let shots: u32 = 0
+    for _ in 0..200 {
+        if shots == 3 { break }
+        input.fire = !input.fire
+        let ammo_before = s.weapon.ammo[PISTOL]
+        let before = s.cam.pitch
+        step(mut s, input)
+        if s.weapon.ammo[PISTOL] < ammo_before {
+            shots += 1
+            let expected = std.f32.min(before + spec.climb, 1.2)
+            assert std.f32.abs(s.cam.pitch - expected) < 0.00001
+        }
+    }
+    assert shots == 3
+}
+
+test "pistol full magazine spam climbs about 0.276 hip and 0.16 aimed" {
+    let spec = spec_of(PISTOL)
+    assert spec.climb == 0.014
+    assert spec.climb_max == 0.032
+
+    let hip = new_state()
+    hip.weapon.kind = PISTOL
+    let start = hip.cam.pitch
+    let input = still()
+    hold_semi_until_empty(mut hip, input, PISTOL)
+    assert hip.weapon.ammo[PISTOL] == 0
+    assert hip.cam.pitch > start
+    assert std.f32.abs(hip.cam.pitch - 0.276) < 0.02
+    // The climb is permanent: the recoil spring settling leaves it in place.
+    let climbed = hip.cam.pitch
+    run(mut hip, input, 60)
+    assert hip.cam.recoil_pitch < 0.0001
+    assert std.f32.abs(hip.cam.pitch - climbed) < 0.00001
+
+    let aimed = new_state()
+    aimed.weapon.kind = PISTOL
+    let aim = still()
+    aim.aim = true
+    run(mut aimed, aim, 60)
+    assert aimed.cam.aim_t > 0.99
+    let fire = still()
+    fire.aim = true
+    hold_semi_until_empty(mut aimed, fire, PISTOL)
+    assert aimed.weapon.ammo[PISTOL] == 0
+    assert std.f32.abs(aimed.cam.pitch - 0.16) < 0.02
+}
+
+test "each pistol shot bumps the crosshair up permanently" {
+    let s = new_state()
+    s.weapon.kind = PISTOL
+    let spec = spec_of(PISTOL)
+    let input = still()
+    let calm = still()
+    let start = s.cam.pitch
+    let shots: u32 = 0
+    for _ in 0..200 {
+        if shots == 3 { break }
+        input.fire = true
+        let before = s.cam.pitch
+        step(mut s, input)
+        if s.weapon.ammo[PISTOL] < spec.mag - shots {
+            shots += 1
+            assert s.cam.pitch > before
+            let kept = s.cam.pitch
+            input.fire = false
+            run(mut s, calm, 60)
+            assert s.cam.recoil_pitch < 0.0001
+            assert std.f32.abs(s.cam.pitch - kept) < 0.00001
+        }
+        input.fire = false
+    }
+    assert shots == 3
+    assert s.cam.pitch > start
+}
+
+test "spamming the pistol at max fire rate raises the crosshair over 0.1 rad" {
+    let s = new_state()
+    s.weapon.kind = PISTOL
+    let start = s.cam.pitch
+    hold_semi_until_empty(mut s, still(), PISTOL)
+    assert s.weapon.ammo[PISTOL] == 0
+    assert s.cam.pitch - start > 0.1
+}
+
+test "shotgun first shell is 0.012 and 8 held shells climb about 0.113 hip" {
+    let spec = spec_of(SHOTGUN)
+    assert spec.climb == 0.012
+    assert spec.climb_max == 0.020
+
+    let single = new_state()
+    single.weapon.kind = SHOTGUN
     let input = still()
     input.fire = true
-    step(mut pistol, input)
-    let p = spec_of(PISTOL)
-    assert p.climb_max == p.climb
-    assert std.f32.abs(pistol.cam.pitch - p.climb) < 0.00001
+    step(mut single, input)
+    assert std.f32.abs(single.cam.pitch - spec.climb) < 0.00001
 
-    let shotgun = new_state()
-    shotgun.weapon.kind = SHOTGUN
-    step(mut shotgun, input)
-    let g = spec_of(SHOTGUN)
-    assert g.climb_max == g.climb
-    assert std.f32.abs(shotgun.cam.pitch - g.climb) < 0.00001
+    let held = new_state()
+    held.weapon.kind = SHOTGUN
+    hold_semi_until_empty(mut held, input, SHOTGUN)
+    assert held.weapon.ammo[SHOTGUN] == 0
+    // First three shells at climb, then ramp 1/7..5/7 for shells 4..8.
+    let expected: f32 = 8.0 * spec.climb
+        + (spec.climb_max - spec.climb) * (1.0 + 2.0 + 3.0 + 4.0 + 5.0) / 7.0
+    assert std.f32.abs(held.cam.pitch - expected) < 0.001
 }
