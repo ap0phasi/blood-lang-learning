@@ -284,3 +284,121 @@ test "a target in the muzzle line but not the camera line is not blocked" {
     assert ray_sphere(muzzle, normalize(line), pos, 0.15).is_some()
     assert !shot_blocked(s)
 }
+
+priv fn hold_rifle_until_empty(mut s: State, input: Input) {
+    for _ in 0..400 {
+        if s.weapon.ammo[RIFLE] == 0 { break }
+        step(mut s, input)
+    }
+}
+
+test "first three rifle shots climb exactly as before" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    let spec = spec_of(RIFLE)
+    let shots: u32 = 0
+    for _ in 0..200 {
+        if shots == 3 { break }
+        let prev_ammo = s.weapon.ammo[RIFLE]
+        let before = s.cam.pitch
+        step(mut s, input)
+        if s.weapon.ammo[RIFLE] < prev_ammo {
+            shots += 1
+            if shots <= 3 {
+                let kick = lerpf(1.0, 0.5, s.cam.aim_t)
+                let expected = std.f32.min(before + spec.climb * kick, 1.2)
+                assert std.f32.abs(s.cam.pitch - expected) < 0.00001
+            }
+        }
+    }
+    assert shots == 3
+}
+
+test "holding a full rifle magazine climbs about 0.28 hip and 0.18 aimed" {
+    assert spec_of(RIFLE).climb_max == 0.011
+
+    let hip = new_state()
+    let input = still()
+    input.fire = true
+    hold_rifle_until_empty(mut hip, input)
+    assert hip.weapon.ammo[RIFLE] == 0
+    assert std.f32.abs(hip.cam.pitch - 0.28) < 0.02
+
+    let aimed = new_state()
+    let aim = still()
+    aim.aim = true
+    run(mut aimed, aim, 60)
+    assert aimed.cam.aim_t > 0.99
+    let fire = still()
+    fire.aim = true
+    fire.fire = true
+    hold_rifle_until_empty(mut aimed, fire)
+    assert aimed.weapon.ammo[RIFLE] == 0
+    assert std.f32.abs(aimed.cam.pitch - 0.18) < 0.02
+}
+
+test "releasing for 0.4 s resets the rifle ramp" {
+    let s = new_state()
+    let input = still()
+    input.fire = true
+    for _ in 0..150 {
+        if s.weapon.streak >= 10 { break }
+        step(mut s, input)
+    }
+    assert s.weapon.streak >= 10
+    input.fire = false
+    run(mut s, input, 24)
+    let before = s.cam.pitch
+    input.fire = true
+    step(mut s, input)
+    assert s.weapon.streak == 1
+    let spec = spec_of(RIFLE)
+    let expected = std.f32.min(before + spec.climb * lerpf(1.0, 0.5, s.cam.aim_t), 1.2)
+    assert std.f32.abs(s.cam.pitch - expected) < 0.00001
+}
+
+test "repeated three-shot bursts climb much less than holding fire" {
+    let bursts = new_state()
+    let fire = still()
+    fire.fire = true
+    let calm = still()
+    for _ in 0..10 {
+        let start_ammo = bursts.weapon.ammo[RIFLE]
+        for _ in 0..60 {
+            if bursts.weapon.ammo[RIFLE] <= start_ammo - 3 { break }
+            step(mut bursts, fire)
+        }
+        assert bursts.weapon.ammo[RIFLE] == start_ammo - 3
+        run(mut bursts, calm, 20)
+    }
+    assert bursts.weapon.ammo[RIFLE] == 0
+    assert std.f32.abs(bursts.cam.pitch - 30.0 * spec_of(RIFLE).climb) < 0.01
+
+    let held = new_state()
+    hold_rifle_until_empty(mut held, fire)
+    assert held.weapon.ammo[RIFLE] == 0
+    assert bursts.cam.pitch < held.cam.pitch * 0.5
+}
+
+test "pistol and shotgun climb per shot is unchanged" {
+    let rifle_spec = spec_of(RIFLE)
+    assert rifle_spec.climb == 0.0025
+    assert rifle_spec.climb_max == 0.011
+
+    let pistol = new_state()
+    pistol.weapon.kind = PISTOL
+    let input = still()
+    input.fire = true
+    step(mut pistol, input)
+    let p = spec_of(PISTOL)
+    assert p.climb_max == p.climb
+    assert std.f32.abs(pistol.cam.pitch - p.climb) < 0.00001
+
+    let shotgun = new_state()
+    shotgun.weapon.kind = SHOTGUN
+    step(mut shotgun, input)
+    let g = spec_of(SHOTGUN)
+    assert g.climb_max == g.climb
+    assert std.f32.abs(shotgun.cam.pitch - g.climb) < 0.00001
+}

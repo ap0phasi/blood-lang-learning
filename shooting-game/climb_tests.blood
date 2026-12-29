@@ -1,0 +1,458 @@
+namespace shooter
+
+priv fn cl_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn cl_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+/// A box ledge with its +Z face at z = -1, standing on the floor.
+priv fn cl_ledge(h: f32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    s.solids.push(Solid {
+        min: v3(0.0 - 2.0, 0.0, 0.0 - 3.0),
+        max: v3(2.0, h, 0.0 - 1.0),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    s.player.pos = v3(0.0, 0.0, 0.0 - 0.5)
+    s.player.on_ground = true
+    s.player.body_yaw = 0.0
+    s.cam.yaw = 0.0
+    s
+}
+
+/// A box wall with a ladder on its +Z face at z = -1.
+priv fn cl_ladder(top: f32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    s.solids.push(Solid {
+        min: v3(0.0 - 2.0, 0.0, 0.0 - 3.0),
+        max: v3(2.0, top, 0.0 - 1.0),
+        color: v3(0.5, 0.5, 0.5),
+    })
+    s.ladders.push(Ladder {
+        base: v3(0.0, 0.0, 0.0 - 1.0),
+        top,
+        normal: v3(0.0, 0.0, 1.0),
+    })
+    s.cam.yaw = 0.0
+    s.player.body_yaw = 0.0
+    s
+}
+
+test "jumpable 0.9 ledge still jumps" {
+    let s = cl_ledge(0.9)
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+    assert s.player.vel_y > 4.0
+}
+
+test "1.1 and 2.4 ledges scramble and the taller takes longer" {
+    let low = cl_ledge(1.1)
+    let a = cl_input()
+    a.jump = true
+    step(mut low, a)
+    assert low.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(low.climb.dur, 0.25 + 0.45 * 1.1)
+    a.jump = false
+    let low_frames: u64 = 0
+    while low.climb.mode != CLIMB_NONE && low_frames < 300 {
+        step(mut low, a)
+        low_frames += 1
+    }
+    assert low.climb.mode == CLIMB_NONE
+    assert low.player.on_ground
+    assert cl_near(low.player.pos.y, 1.1)
+    assert cl_near(low.player.pos.z, 0.0 - 1.45)
+    assert low.player.crouched == false
+
+    let high = cl_ledge(2.4)
+    let b = cl_input()
+    b.jump = true
+    step(mut high, b)
+    assert high.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(high.climb.dur, 0.25 + 0.45 * 2.4)
+    b.jump = false
+    let high_frames: u64 = 0
+    while high.climb.mode != CLIMB_NONE && high_frames < 300 {
+        step(mut high, b)
+        high_frames += 1
+    }
+    assert high.climb.mode == CLIMB_NONE
+    assert high.player.on_ground
+    assert cl_near(high.player.pos.y, 2.4)
+    assert cl_near(high.player.pos.z, 0.0 - 1.45)
+    assert high_frames > low_frames
+}
+
+test "2.8 ledge cannot scramble" {
+    let s = cl_ledge(2.8)
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+}
+
+test "facing away cannot scramble" {
+    let s = cl_ledge(1.1)
+    s.player.body_yaw = std.f32.PI
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+}
+
+test "movement wish facing the wall starts a scramble" {
+    let s = cl_ledge(1.1)
+    s.player.body_yaw = std.f32.PI
+    let input = cl_input()
+    input.move_z = 1.0
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(s.player.body_yaw, 0.0)
+}
+
+test "crouched jump only stands up and does not scramble" {
+    let s = cl_ledge(1.1)
+    let input = cl_input()
+    input.crouch = true
+    step(mut s, input)
+    input.crouch = false
+    step(mut s, input)
+    assert s.player.crouched
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.crouched
+    assert s.player.on_ground
+}
+
+test "bail before the lip hops away and does not rejump while held" {
+    let s = cl_ledge(2.4)
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    input.jump = false
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert s.climb.t < 0.7
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+    assert cl_near(s.player.vel.x, 0.0)
+    assert cl_near(s.player.vel.z, 3.0)
+    assert cl_near(s.player.vel_y, 2.5)
+    let z0 = s.player.pos.z
+    for _ in 0..40 {
+        step(mut s, input)
+        assert s.climb.mode == CLIMB_NONE
+        assert s.player.vel_y < 3.0
+    }
+    assert s.player.pos.z > z0 + 0.1
+}
+
+test "no bail after the lip" {
+    let s = cl_ledge(2.4)
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    input.jump = false
+    let frames: u64 = 0
+    while s.climb.mode == CLIMB_SCRAMBLE && s.climb.t < 0.72 && frames < 300 {
+        step(mut s, input)
+        frames += 1
+    }
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert s.climb.t >= 0.7 && s.climb.t < 1.0
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    let tail: u64 = 0
+    while s.climb.mode != CLIMB_NONE && tail < 300 {
+        step(mut s, input)
+        tail += 1
+    }
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert cl_near(s.player.pos.y, 2.4)
+    assert cl_near(s.player.pos.z, 0.0 - 1.45)
+}
+
+test "ladder auto-mount, climb up and over the top" {
+    let s = cl_ladder(2.4)
+    s.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
+    let input = cl_input()
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_LADDER
+    assert cl_near(s.player.pos.x, 0.0)
+    assert cl_near(s.player.pos.z, 0.0 - 0.65)
+    for _ in 0..30 {
+        step(mut s, input)
+        assert s.climb.mode == CLIMB_LADDER
+        assert cl_near(s.player.pos.x, 0.0)
+        assert cl_near(s.player.pos.z, 0.0 - 0.65)
+    }
+    assert s.player.pos.y > 0.9 && s.player.pos.y <= 1.5
+    assert cl_near(s.player.speed, 0.0)
+    let frames: u64 = 0
+    while s.climb.mode != CLIMB_NONE && frames < 300 {
+        step(mut s, input)
+        frames += 1
+    }
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert cl_near(s.player.pos.y, 2.4)
+    assert cl_near(s.player.pos.x, 0.0)
+    assert cl_near(s.player.pos.z, 0.0 - 1.45)
+}
+
+test "mount from top, go down and step off" {
+    let s = cl_ladder(2.4)
+    s.player.pos = v3(0.0, 2.4, 0.0 - 1.3)
+    s.player.on_ground = true
+    s.cam.yaw = std.f32.PI
+    let input = cl_input()
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_MOUNT
+    assert cl_near(s.climb.dur, 0.45)
+    input.move_z = 0.0
+    let mount_frames: u64 = 0
+    while s.climb.mode == CLIMB_MOUNT && mount_frames < 100 {
+        step(mut s, input)
+        mount_frames += 1
+    }
+    assert s.climb.mode == CLIMB_LADDER
+    assert cl_near(s.player.pos.x, 0.0)
+    assert cl_near(s.player.pos.z, 0.0 - 0.65)
+    assert cl_near(s.player.pos.y, 1.5)
+
+    input.move_z = 0.0 - 1.0
+    let down_frames: u64 = 0
+    while s.climb.mode == CLIMB_LADDER && down_frames < 200 {
+        step(mut s, input)
+        down_frames += 1
+    }
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert cl_near(s.player.pos.x, 0.0)
+    assert cl_near(s.player.pos.y, 0.0)
+    assert cl_near(s.player.pos.z, 0.0 - 0.4)
+}
+
+test "jump bails from ladder and latch blocks held remount" {
+    let s = cl_ladder(2.4)
+    s.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
+    let input = cl_input()
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_LADDER
+    for _ in 0..15 { step(mut s, input) }
+    assert s.player.pos.y > 0.3
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+    assert cl_near(s.player.vel.x, 0.0)
+    assert cl_near(s.player.vel.z, 3.0)
+    assert cl_near(s.player.vel_y, 2.5)
+    assert s.climb.latch
+
+    // Back at the grab point with the key still held: the latch refuses.
+    input.jump = false
+    s.player.pos = v3(0.0, 0.0, 0.0 - 0.65)
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert s.climb.latch
+    // Neutral keys clear it.
+    input.move_z = 0.0
+    step(mut s, input)
+    assert !s.climb.latch
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_LADDER
+}
+
+test "3.2 m ledge scrambles from a midair press near the apex" {
+    let s = cl_ledge(3.2)
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert !s.player.on_ground
+    assert s.player.vel_y > 4.0
+    input.jump = false
+    let up_frames: u64 = 0
+    while s.player.vel_y > 0.5 && up_frames < 60 {
+        step(mut s, input)
+        up_frames += 1
+    }
+    assert s.player.pos.y > 0.7
+    let apex = s.player.pos.y
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert cl_near(s.climb.from.y, apex)
+    assert cl_near(s.climb.dur, 0.25 + 0.45 * (3.2 - apex))
+    input.jump = false
+    let frames: u64 = 0
+    while s.climb.mode != CLIMB_NONE && frames < 300 {
+        step(mut s, input)
+        frames += 1
+    }
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert cl_near(s.player.pos.y, 3.2)
+    assert cl_near(s.player.pos.z, 0.0 - 1.45)
+}
+
+test "midair scramble needs more than 0.95 m above the feet" {
+    let s = cl_ledge(1.1)
+    s.player.pos = v3(0.0, 0.2, 0.0 - 0.5)
+    s.player.on_ground = false
+    s.player.vel_y = 0.0
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.jump_spent
+    assert !s.player.on_ground
+    assert s.player.vel_y < 0.0
+    assert s.player.pos.y < 0.2
+}
+
+test "midair press with no ledge does not double jump or jump on landing" {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    s.player.pos = v3(0.0, 0.0, 0.0)
+    s.player.on_ground = true
+    let input = cl_input()
+    input.jump = true
+    step(mut s, input)
+    assert !s.player.on_ground
+    input.jump = false
+    step(mut s, input)
+    input.jump = true
+    let before = s.player.vel_y
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.jump_spent
+    assert s.player.vel_y < before
+    assert s.player.vel_y < 5.0
+    let air: u64 = 0
+    while !s.player.on_ground && air < 120 {
+        let prev = s.player.vel_y
+        step(mut s, input)
+        air += 1
+        if !s.player.on_ground { assert s.player.vel_y < prev }
+    }
+    assert s.player.on_ground
+    assert cl_near(s.player.pos.y, 0.0)
+    for _ in 0..20 {
+        step(mut s, input)
+        assert s.player.on_ground
+        assert cl_near(s.player.pos.y, 0.0)
+        assert cl_near(s.player.vel_y, 0.0)
+        assert s.player.jump_spent
+    }
+}
+
+test "firing and aiming do nothing while climbing and work after 0.35 s" {
+    let s = cl_ledge(2.4)
+    s.weapon.ammo[RIFLE] = 10
+    let input = cl_input()
+    input.reload = true
+    step(mut s, input)
+    assert s.weapon.reload_left > 0.0
+    input.reload = false
+    input.jump = true
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_SCRAMBLE
+    assert s.weapon.reload_left <= 0.0
+    input.jump = false
+
+    let ammo = s.weapon.ammo[RIFLE]
+    input.aim = true
+    input.fire = true
+    input.reload = true
+    input.slot = 2
+    input.cycle = 1
+    for _ in 0..30 {
+        step(mut s, input)
+        assert s.climb.mode == CLIMB_SCRAMBLE
+        assert (s.events & EV_SHOT) == 0
+        assert (s.events & EV_PISTOL) == 0
+        assert (s.events & EV_RELOAD) == 0
+        assert (s.events & EV_SWITCH) == 0
+        assert s.weapon.ammo[RIFLE] == ammo
+        assert s.weapon.reload_left <= 0.0
+        assert s.weapon.kind == RIFLE
+        assert !s.weapon.queued
+        assert s.weapon.switch_left > 0.34
+        assert s.cam.aim_t < 0.01
+        assert s.cam.fov < 1.06
+    }
+
+    input.aim = false
+    input.fire = false
+    input.reload = false
+    input.slot = 0
+    input.cycle = 0
+    let frames: u64 = 0
+    while s.climb.mode != CLIMB_NONE && frames < 300 {
+        step(mut s, input)
+        frames += 1
+    }
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert s.weapon.switch_left > 0.3
+
+    // The gun is still being drawn: pressing fire/aim does not shoot yet.
+    input.fire = true
+    input.aim = true
+    step(mut s, input)
+    assert (s.events & EV_SHOT) == 0
+    for _ in 0..10 {
+        step(mut s, input)
+        assert (s.events & EV_SHOT) == 0
+        assert s.weapon.ammo[RIFLE] == ammo
+    }
+    for _ in 0..25 {
+        step(mut s, input)
+    }
+    assert s.cam.aim_t > 0.99
+    assert s.weapon.ammo[RIFLE] < ammo
+}

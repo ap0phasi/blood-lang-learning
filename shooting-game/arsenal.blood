@@ -16,6 +16,7 @@ pub struct Spec {
     recoil_pitch: f32
     recoil_yaw: f32
     climb: f32
+    climb_max: f32
     damage: u32
     event: u32
 }
@@ -35,6 +36,7 @@ pub fn spec_of(kind: u32) -> Spec {
             recoil_pitch: 0.032,
             recoil_yaw: 0.010,
             climb: 0.002,
+            climb_max: 0.002,
             damage: 3,
             event: EV_PISTOL,
         }
@@ -52,6 +54,7 @@ pub fn spec_of(kind: u32) -> Spec {
             recoil_pitch: 0.07,
             recoil_yaw: 0.025,
             climb: 0.010,
+            climb_max: 0.010,
             damage: 1,
             event: EV_SHOTGUN,
         }
@@ -69,6 +72,7 @@ pub fn spec_of(kind: u32) -> Spec {
             recoil_pitch: 0.018,
             recoil_yaw: 0.014,
             climb: 0.0025,
+            climb_max: 0.011,
             damage: 3,
             event: EV_SHOT,
         }

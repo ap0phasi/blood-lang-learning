@@ -22,8 +22,31 @@ pub const WEAPONS: u64 = 3
 /// The arena floor spans -ARENA..ARENA on X and Z at y = 0.
 pub const ARENA: f32 = 30.0
 
+pub const CLIMB_NONE: u32 = 0
+pub const CLIMB_SCRAMBLE: u32 = 1
+pub const CLIMB_LADDER: u32 = 2
+pub const CLIMB_MOUNT: u32 = 3
+
 @derive(Copy)
 pub struct V3 { x: f32, y: f32, z: f32 }
+
+/// A wall ladder: `base` is the bottom centre on the wall face and `normal`
+/// is the horizontal unit vector pointing out of the wall.
+@derive(Copy)
+pub struct Ladder { base: V3, top: f32, normal: V3 }
+
+/// The current climb action (scramble over a ledge, ladder clamber, or mount).
+@derive(Copy)
+pub struct Climb {
+    mode: u32
+    t: f32 // 0..1 progress along the scripted path
+    dur: f32
+    from: V3
+    to: V3
+    normal: V3
+    ladder: u64
+    latch: bool // auto-mount locked out until the move keys are neutral
+}
 
 /// One frame of input, already decoded from the host.
 @derive(Copy)
@@ -90,6 +113,8 @@ pub struct Weapon {
     switch_left: f32 // > 0 while swapping weapons
     bloom: f32 // extra spread from sustained fire, radians
     spread: f32 // total current spread half-angle, radians (HUD crosshair uses it)
+    streak: u32 // shots fired in the current spray
+    rest: f32 // seconds since the last shot
     flash_t: f32 // muzzle flash time left
     hit_t: f32 // hit marker time left
     kill_t: f32 // kill marker time left
@@ -123,6 +148,8 @@ pub struct State {
     cam: Camera
     weapon: Weapon
     solids: Vec<Solid>
+    ladders: Vec<Ladder>
+    climb: Climb
     targets: Vec<Target>
     tracers: Vec<Tracer>
     sparks: Vec<Spark>

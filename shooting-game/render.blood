@@ -17,6 +17,19 @@ priv const CROUCH_DROP: f32 = 0.635 // standing head top 1.835 -> 1.2 m
 priv const SWITCH_DIP_TIME: f32 = 0.35
 priv const LEG_THIGH: f32 = 0.42
 priv const LEG_SHIN: f32 = 0.44
+// Ladder geometry (metres).
+priv const LADDER_OFF: f32 = 0.06 // stand-off from the wall face
+priv const LADDER_RAIL: f32 = 0.21 // half distance between the rails
+priv const LADDER_RAIL_HALF: f32 = 0.025 // rail half thickness
+priv const LADDER_RUNG_HALF: f32 = 0.019 // rung half thickness
+priv const LADDER_RUNG_STEP: f32 = 0.3 // vertical spacing of rungs
+priv const LADDER_RUNG_FIRST: f32 = 0.15 // lowest rung above the base
+priv const LADDER_RUN_OVER: f32 = 0.8 // rails reach this far past the top
+priv const LADDER_MAX_RUNGS: u64 = 64
+// Climb pose (values mirror climb.blood's LIP and LAND_IN).
+priv const CLIMB_LIP: f32 = 0.7
+priv const CLIMB_LAND_IN: f32 = 0.45
+priv const MOUNT_EDGE: f32 = 0.3
 
 /// One output vertex.
 @derive(Copy)
@@ -198,6 +211,58 @@ priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
             b.color,
             scale(b.color, 1.12),
         )
+    }
+}
+
+/// A wall ladder: two rails and rungs just off the wall face along `normal`.
+priv fn draw_ladder(mut pen: Pen, mut out: [f32], l: Ladder) {
+    let n = normalize(v3(l.normal.x, 0.0, l.normal.z))
+    if length(n) < 0.5 { return }
+    let along = v3(0.0 - n.z, 0.0, n.x)
+    let foot = add(l.base, scale(n, LADDER_OFF))
+    let top = l.top + LADDER_RUN_OVER
+    let height = top - l.base.y
+    if height <= 0.1 { return }
+    // Brass-yellow metal, distinct from the grey and slate walls.
+    let rail = v3(0.86, 0.66, 0.20)
+    let rung = v3(0.96, 0.82, 0.34)
+    let mid_y = (l.base.y + top) * 0.5
+    let half_h = height * 0.5
+    for k in 0..2 {
+        let side: f32 = if k == 0 { 1.0 } else { 0.0 - 1.0 }
+        let c = add(add(foot, scale(along, LADDER_RAIL * side)), v3(0.0, mid_y, 0.0))
+        cuboid(
+            mut pen,
+            mut out,
+            c,
+            scale(along, LADDER_RAIL_HALF),
+            v3(0.0, half_h, 0.0),
+            scale(n, LADDER_RAIL_HALF),
+            rail,
+            rail,
+        )
+    }
+    let count = clampf(std.f32.floor((height - LADDER_RUNG_FIRST) / LADDER_RUNG_STEP), 0.0, LADDER_MAX_RUNGS.to_f32())
+    let rungs = count.to_u32_sat().to_u64()
+    for i in 0..rungs {
+        let y = l.base.y + LADDER_RUNG_FIRST + LADDER_RUNG_STEP * i.to_f32()
+        let c = add(foot, v3(0.0, y, 0.0))
+        cuboid(
+            mut pen,
+            mut out,
+            c,
+            scale(along, LADDER_RAIL),
+            v3(0.0, LADDER_RUNG_HALF, 0.0),
+            scale(n, LADDER_RUNG_HALF),
+            rung,
+            rung,
+        )
+    }
+}
+
+priv fn draw_ladders(mut pen: Pen, mut out: [f32], ladders: Vec<Ladder>) {
+    for l in ladders {
+        draw_ladder(mut pen, mut out, l)
     }
 }
 
@@ -414,6 +479,192 @@ priv fn leg(mut pen: Pen, mut out: [f32], p: Player, x: f32, angle: f32) {
     )
 }
 
+/// A whole-body pose in the body frame: x right, y up (from the feet),
+/// z forward (toward the wall while climbing). No weapon is attached.
+priv struct Pose {
+    chest: V3
+    head: V3
+    hand_r: V3
+    hand_l: V3
+    knee_r: V3
+    ankle_r: V3
+    knee_l: V3
+    ankle_l: V3
+}
+
+priv fn pose_lerp(a: Pose, b: Pose, t: f32) -> Pose {
+    Pose {
+        chest: lerp(a.chest, b.chest, t),
+        head: lerp(a.head, b.head, t),
+        hand_r: lerp(a.hand_r, b.hand_r, t),
+        hand_l: lerp(a.hand_l, b.hand_l, t),
+        knee_r: lerp(a.knee_r, b.knee_r, t),
+        ankle_r: lerp(a.ankle_r, b.ankle_r, t),
+        knee_l: lerp(a.knee_l, b.knee_l, t),
+        ankle_l: lerp(a.ankle_l, b.ankle_l, t),
+    }
+}
+
+priv fn smooth01(u: f32) -> f32 { std.f32.smoothstep(0.0, 1.0, clampf(u, 0.0, 1.0)) }
+
+/// Standing straight with the arms at rest; the same body the walk cycle uses.
+priv fn stand_pose() -> Pose {
+    Pose {
+        chest: v3(0.0, 1.245, 0.0),
+        head: v3(0.0, 1.67, 0.0),
+        hand_r: v3(0.34, 1.08, 0.04),
+        hand_l: v3(0.0 - 0.34, 1.08, 0.04),
+        knee_r: v3(0.12, 0.50, 0.0),
+        ankle_r: v3(0.12, 0.06, 0.0),
+        knee_l: v3(0.0 - 0.12, 0.50, 0.0),
+        ankle_l: v3(0.0 - 0.12, 0.06, 0.0),
+    }
+}
+
+/// Hanging on a ledge: hands up on the lip at `reach_y`, `reach_f` in front of
+/// the body, torso leaning in and knees tucked.
+priv fn hang_pose(reach_y: f32, reach_f: f32) -> Pose {
+    Pose {
+        chest: v3(0.0, 1.245, 0.07),
+        head: v3(0.0, 1.66, 0.11),
+        hand_r: v3(0.27, reach_y, reach_f),
+        hand_l: v3(0.0 - 0.27, reach_y + 0.04, reach_f),
+        knee_r: v3(0.17, 0.74, 0.18),
+        ankle_r: v3(0.13, 0.40, 0.05),
+        knee_l: v3(0.0 - 0.17, 0.72, 0.17),
+        ankle_l: v3(0.0 - 0.13, 0.37, 0.04),
+    }
+}
+
+/// On a ladder: upright and leaning in, hands reaching up and feet stepping on
+/// alternating sides as `phase` advances.
+priv fn ladder_pose(phase: f32) -> Pose {
+    let s = std.f32.sin(phase)
+    let step = 0.18 * s
+    let reach = 0.26 * s
+    let ankle_r = 0.34 - step
+    let ankle_l = 0.34 + step
+    Pose {
+        chest: v3(0.0, 1.245, 0.07),
+        head: v3(0.0, 1.66, 0.11),
+        hand_r: v3(0.19, 1.70 + reach, 0.26),
+        hand_l: v3(0.0 - 0.19, 1.70 - reach, 0.26),
+        knee_r: v3(0.17, (0.92 + ankle_r) * 0.5 + 0.02, 0.0),
+        ankle_r: v3(0.13, ankle_r, 0.13),
+        knee_l: v3(0.0 - 0.17, (0.92 + ankle_l) * 0.5 + 0.02, 0.0),
+        ankle_l: v3(0.0 - 0.13, ankle_l, 0.13),
+    }
+}
+
+/// Body-frame offset to world space.
+priv fn body_at(p: Player, r: V3, f: V3, o: V3) -> V3 {
+    add(p.pos, add(add(scale(r, o.x), v3(0.0, o.y, 0.0)), scale(f, o.z)))
+}
+
+priv fn pose_arm(mut pen: Pen, mut out: [f32], p: Player, r: V3, f: V3, shoulder: V3, hand: V3, jacket: V3, skin: V3) {
+    let a = body_at(p, r, f, shoulder)
+    let b = body_at(p, r, f, hand)
+    let d = sub(b, a)
+    let dist = length(d)
+    if dist < 0.001 { return }
+    let dir = scale(d, 1.0 / dist)
+    limb(mut pen, mut out, a, b, 0.07, jacket)
+    limb(mut pen, mut out, sub(b, scale(dir, 0.045)), add(b, scale(dir, 0.045)), 0.055, skin)
+}
+
+priv fn pose_leg(
+    mut pen: Pen,
+    mut out: [f32],
+    p: Player,
+    r: V3,
+    f: V3,
+    x: f32,
+    knee: V3,
+    ankle: V3,
+    trousers: V3,
+    boot: V3,
+) {
+    let hip = body_at(p, r, f, v3(x, 0.92, 0.0))
+    let k = body_at(p, r, f, knee)
+    let a = body_at(p, r, f, ankle)
+    bone(mut pen, mut out, hip, k, r, 0.10, 0.11, trousers)
+    bone(mut pen, mut out, k, a, r, 0.10, 0.11, trousers)
+    cuboid(
+        mut pen,
+        mut out,
+        add(a, scale(f, 0.04)),
+        scale(r, 0.11),
+        v3(0.0, 0.06, 0.0),
+        scale(f, 0.16),
+        boot,
+        boot,
+    )
+}
+
+/// The blocky body in a pose, with no weapon or arms holding one.
+priv fn draw_pose(mut pen: Pen, mut out: [f32], p: Player, pose: Pose) {
+    let r = right_of(p.body_yaw)
+    let f = forward_of(p.body_yaw, 0.0)
+    let jacket = v3(0.62, 0.30, 0.14)
+    let skin = v3(0.86, 0.66, 0.50)
+    let pack = v3(0.25, 0.29, 0.20)
+    let hair = v3(0.22, 0.14, 0.09)
+    let belt = v3(0.12, 0.10, 0.09)
+    let trousers = v3(0.20, 0.23, 0.32)
+    let boot = v3(0.12, 0.10, 0.09)
+    part(mut pen, mut out, p, 0.0, v3(0.0, 0.94, pose.chest.z * 0.5), v3(0.22, 0.05, 0.135), belt)
+    part(mut pen, mut out, p, 0.0, pose.chest, v3(0.24, 0.255, 0.13), jacket)
+    part(mut pen, mut out, p, 0.0, v3(pose.chest.x, pose.chest.y + 0.005, pose.chest.z - 0.19), v3(0.15, 0.18, 0.07), pack)
+    part(mut pen, mut out, p, 0.0, v3(pose.head.x, pose.head.y - 0.14, pose.head.z), v3(0.07, 0.035, 0.07), skin)
+    part(mut pen, mut out, p, 0.0, pose.head, v3(0.13, 0.115, 0.13), skin)
+    part(mut pen, mut out, p, 0.0, v3(pose.head.x, pose.head.y + 0.135, pose.head.z - 0.01), v3(0.14, 0.03, 0.145), hair)
+    let shoulder_r = v3(0.29, pose.chest.y + 0.175, pose.chest.z)
+    let shoulder_l = v3(0.0 - 0.29, pose.chest.y + 0.175, pose.chest.z)
+    pose_arm(mut pen, mut out, p, r, f, shoulder_r, pose.hand_r, jacket, skin)
+    pose_arm(mut pen, mut out, p, r, f, shoulder_l, pose.hand_l, jacket, skin)
+    pose_leg(mut pen, mut out, p, r, f, 0.12, pose.knee_r, pose.ankle_r, trousers, boot)
+    pose_leg(mut pen, mut out, p, r, f, 0.0 - 0.12, pose.knee_l, pose.ankle_l, trousers, boot)
+}
+
+/// Blended pose for the current climb action.
+priv fn climb_pose(s: State) -> Pose {
+    let c = s.climb
+    let p = s.player
+    let still = stand_pose()
+    if c.mode == CLIMB_LADDER {
+        return ladder_pose(p.walk_phase)
+    }
+    if c.mode == CLIMB_MOUNT {
+        // Edge out over the lip with hands toward it and knees tucked, then
+        // settle onto the ladder rungs.
+        let edge = hang_pose(0.92, 0.24)
+        if c.t < MOUNT_EDGE {
+            return pose_lerp(still, edge, smooth01(c.t / MOUNT_EDGE))
+        }
+        return pose_lerp(edge, ladder_pose(p.walk_phase), smooth01((c.t - MOUNT_EDGE) / (1.0 - MOUNT_EDGE)))
+    }
+    // CLIMB_SCRAMBLE: hands on the lip while rising, then step over the top.
+    let n = normalize(v3(c.normal.x, 0.0, c.normal.z))
+    let face = add(c.to, scale(n, CLIMB_LAND_IN))
+    let out = dot(sub(p.pos, face), n)
+    let reach_f = clampf(out - 0.06, 0.08, 0.24)
+    if c.t < CLIMB_LIP {
+        let ledge = c.to.y - p.pos.y
+        let reach_y = clampf(ledge + 0.05, 0.55, 1.98)
+        return hang_pose(reach_y, reach_f)
+    }
+    let lip = hang_pose(0.55, reach_f)
+    let k = smooth01((c.t - CLIMB_LIP) / (1.0 - CLIMB_LIP))
+    let pose = pose_lerp(lip, still, k)
+    // The leading leg swings forward over the ledge during the blend.
+    let arc = std.f32.sin(std.f32.PI * k)
+    pose.knee_l = add(pose.knee_l, v3(0.0, 0.05 * arc, 0.10 * arc))
+    pose.ankle_l = add(pose.ankle_l, v3(0.0, 0.16 * arc, 0.18 * arc))
+    pose.hand_r = add(pose.hand_r, v3(0.06 * arc, 0.0, 0.0))
+    pose.hand_l = add(pose.hand_l, v3(0.0 - 0.06 * arc, 0.0, 0.0))
+    pose
+}
+
 /// Barrel direction: level, or following the view while aiming or firing.
 priv fn rifle_dir(s: State) -> V3 {
     let firing = s.weapon.trigger_was || s.weapon.flash_t > 0.0
@@ -531,6 +782,12 @@ priv fn draw_arms(mut pen: Pen, mut out: [f32], s: State) {
 }
 
 priv fn draw_player(mut pen: Pen, mut out: [f32], s: State) {
+    if climb_active(s) {
+        // The gun is stowed while climbing: draw the climbing body only.
+        let pose = climb_pose(s)
+        draw_pose(mut pen, mut out, s.player, pose)
+        return
+    }
     let p = s.player
     let drop = CROUCH_DROP * clampf(p.crouch_t, 0.0, 1.0)
     let swing: f32 = if p.speed > 0.2 { 0.6 * std.f32.sin(p.walk_phase) } else { 0.0 }
@@ -640,13 +897,14 @@ pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
 
     draw_floor(mut pen, mut out)
     draw_solids(mut pen, mut out, s.solids)
+    draw_ladders(mut pen, mut out, s.ladders)
     draw_targets(mut pen, mut out, s.targets)
     draw_player(mut pen, mut out, s)
 
     draw_shadows(mut pen, mut out, s)
     draw_tracers(mut pen, mut out, s.tracers)
     draw_sparks(mut pen, mut out, s.sparks)
-    draw_flash(mut pen, mut out, s)
+    if !climb_active(s) { draw_flash(mut pen, mut out, s) }
 
     draw_hud(mut pen, mut out, s)
     (pen.at / STRIDE_F32).to_u32()

@@ -238,16 +238,24 @@ priv fn number(mut pen: Pen, mut out: [f32], right: f32, y: f32, value: u32, col
     }
 }
 
-/// Ammo "n / mag" bottom right and the score top right.
-priv fn draw_counters(mut pen: Pen, mut out: [f32], ammo: u32, score: u32, mag: u32) {
+/// Ammo "n / mag" bottom right and the score top right. `quiet` dims the ammo
+/// while the player's hands are busy climbing.
+priv fn draw_counters(mut pen: Pen, mut out: [f32], ammo: u32, score: u32, mag: u32, quiet: bool) {
     let right = pen.aspect - 0.08
     let bottom: f32 = -0.92
     let dim = v3(0.72, 0.75, 0.8)
-    let total = number(mut pen, mut out, right, bottom, mag, dim)
-    outlined(mut pen, mut out, total - 0.055, bottom, total - 0.025, bottom + DIGIT_H, 0.004, dim)
+    let mag_color = if quiet { v3(0.42, 0.44, 0.48) } else { dim }
+    let total = number(mut pen, mut out, right, bottom, mag, mag_color)
+    outlined(mut pen, mut out, total - 0.055, bottom, total - 0.025, bottom + DIGIT_H, 0.004, mag_color)
     let sixth = mag / 6
     let low: u32 = if sixth < 2 { 2 } else { sixth }
-    let color = if ammo <= low { v3(1.0, 0.22, 0.15) } else { white() }
+    let color = if quiet {
+        v3(0.50, 0.52, 0.56)
+    } else if ammo <= low {
+        v3(1.0, 0.22, 0.15)
+    } else {
+        white()
+    }
     let _ = number(mut pen, mut out, total - 0.08, bottom, ammo, color)
     let _ = number(mut pen, mut out, right, 0.92 - DIGIT_H, score, v3(1.0, 0.86, 0.3))
 }
@@ -272,7 +280,8 @@ priv fn slot_icon(mut pen: Pen, mut out: [f32], kind: u32, cx: f32, cy: f32, col
 }
 
 /// Three weapon slots with their silhouettes and digits, above the ammo.
-priv fn draw_loadout(mut pen: Pen, mut out: [f32], current: u32) {
+/// `quiet` dims every slot while the gun is stowed for a climb.
+priv fn draw_loadout(mut pen: Pen, mut out: [f32], current: u32, quiet: bool) {
     let right = pen.aspect - 0.08
     let y_icons: f32 = -0.675
     let y_digit: f32 = -0.80
@@ -282,9 +291,9 @@ priv fn draw_loadout(mut pen: Pen, mut out: [f32], current: u32) {
         let kind = slot.to_u32()
         let back = (WEAPONS - 1 - slot).to_f32()
         let cx = right - 0.045 - back * ICON_SPACING
-        let on = kind == current
+        let on = kind == current && !quiet
         let color = if on { bright } else { dim }
-        let alpha: f32 = if on { 1.0 } else { 0.55 }
+        let alpha: f32 = if quiet { 0.28 } else if on { 1.0 } else { 0.55 }
         slot_icon(mut pen, mut out, kind, cx, y_icons, color, alpha)
         let _ = number(mut pen, mut out, cx + 0.02, y_digit, kind + 1, color)
     }
@@ -307,22 +316,27 @@ priv fn draw_blocked_marker(mut pen: Pen, mut out: [f32], point: V3) {
 }
 
 priv fn draw_hud(mut pen: Pen, mut out: [f32], s: State) {
+    let climbing = climb_active(s)
     draw_vignette(mut pen, mut out, s.cam.aim_t)
     let spec = spec_of(s.weapon.kind)
-    if s.weapon.reload_left > 0.0 {
-        draw_reload(mut pen, mut out, s.weapon.reload_left, spec.reload_time)
-    } else {
-        draw_crosshair_for(mut pen, mut out, s)
-    }
-    if s.weapon.hit_t > 0.0 || s.weapon.kill_t > 0.0 {
-        draw_marker(mut pen, mut out, s.weapon.kill_t > 0.0)
-    }
-    if s.cam.aim_t > 0.5 || s.weapon.trigger_was || s.weapon.flash_t > 0.0 {
-        if shot_blocked(s) {
-            let blocked = blocked_shot(s)
-            draw_blocked_marker(mut pen, mut out, blocked.point)
+    // While climbing the gun is stowed, so the aiming and shooting overlays
+    // (crosshair or reload bar, hit markers, blocked marker) go away too.
+    if !climbing {
+        if s.weapon.reload_left > 0.0 {
+            draw_reload(mut pen, mut out, s.weapon.reload_left, spec.reload_time)
+        } else {
+            draw_crosshair_for(mut pen, mut out, s)
+        }
+        if s.weapon.hit_t > 0.0 || s.weapon.kill_t > 0.0 {
+            draw_marker(mut pen, mut out, s.weapon.kill_t > 0.0)
+        }
+        if s.cam.aim_t > 0.5 || s.weapon.trigger_was || s.weapon.flash_t > 0.0 {
+            if shot_blocked(s) {
+                let blocked = blocked_shot(s)
+                draw_blocked_marker(mut pen, mut out, blocked.point)
+            }
         }
     }
-    draw_counters(mut pen, mut out, s.weapon.ammo[s.weapon.kind], s.score, spec.mag)
-    draw_loadout(mut pen, mut out, s.weapon.kind)
+    draw_counters(mut pen, mut out, s.weapon.ammo[s.weapon.kind], s.score, spec.mag, climbing)
+    draw_loadout(mut pen, mut out, s.weapon.kind, climbing)
 }

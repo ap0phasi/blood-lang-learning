@@ -204,6 +204,9 @@ priv fn damage(mut s: State, impact: Impact, amount: u32) {
 priv fn shoot(mut s: State) {
     let spec = spec_of(s.weapon.kind)
     let kind = s.weapon.kind
+    if s.weapon.rest > spec.interval + 0.15 { s.weapon.streak = 0 }
+    s.weapon.streak += 1
+    s.weapon.rest = 0.0
     s.weapon.ammo[kind] -= 1
     s.weapon.flash_t = 0.05
     s.events |= spec.event
@@ -224,7 +227,14 @@ priv fn shoot(mut s: State) {
     s.weapon.bloom = std.f32.min(s.weapon.bloom + spec.bloom_per_shot * kick, spec.bloom_max)
     s.cam.recoil_pitch += spec.recoil_pitch * kick
     s.cam.recoil_yaw += (rand01(mut s.seed) - 0.5) * spec.recoil_yaw * kick
-    s.cam.pitch = std.f32.min(s.cam.pitch + spec.climb * kick, CLIMB_LIMIT)
+    let ramp: f32 = if s.weapon.streak <= 3 {
+        0.0
+    } else {
+        clampf((s.weapon.streak - 3).to_f32() / 7.0, 0.0, 1.0)
+    }
+    let climb = spec.climb * kick
+        + (spec.climb_max - spec.climb) * ramp * lerpf(1.0, 0.7, s.cam.aim_t)
+    s.cam.pitch = std.f32.min(s.cam.pitch + climb, CLIMB_LIMIT)
 }
 
 priv fn start_reload(mut s: State) {
@@ -273,12 +283,24 @@ priv fn switch_weapon(mut s: State, input: Input) {
 
 pub fn update_weapon(mut s: State, input: Input) {
     let dt = input.dt
+    s.weapon.rest += dt
     s.weapon.flash_t = std.f32.max(s.weapon.flash_t - dt, 0.0)
     s.weapon.hit_t = std.f32.max(s.weapon.hit_t - dt, 0.0)
     s.weapon.kill_t = std.f32.max(s.weapon.kill_t - dt, 0.0)
     s.weapon.bloom = approach(s.weapon.bloom, 0.0, BLOOM_DECAY, dt)
     s.cam.recoil_pitch = approach(s.cam.recoil_pitch, 0.0, RECOIL_RETURN, dt)
     s.cam.recoil_yaw = approach(s.cam.recoil_yaw, 0.0, RECOIL_RETURN, dt)
+    if climb_active(s) {
+        // No firing, reloading or switching while climbing; the gun is stowed
+        // and takes the full draw time to come back after leaving.
+        s.weapon.switch_left = SWITCH_TIME
+        s.weapon.reload_left = 0.0
+        s.weapon.queued = false
+        s.weapon.trigger_was = input.fire
+        s.weapon.cooldown = std.f32.max(s.weapon.cooldown - dt, 0.0)
+        s.weapon.spread = spread_of(s)
+        return
+    }
     s.weapon.switch_left = std.f32.max(s.weapon.switch_left - dt, 0.0)
     switch_weapon(mut s, input)
     s.weapon.spread = spread_of(s)

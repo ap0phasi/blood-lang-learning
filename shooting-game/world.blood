@@ -33,8 +33,35 @@ priv fn arena_solids() -> Vec<Solid> {
     solids.push(block(-9.0, -7.4, -14.0, -12.4, 1.4, rust))
     solids.push(block(7.0, 8.5, -18.0, -16.5, 2.0, wood))
     solids.push(block(-20.0, -15.0, 13.0, 14.0, 0.9, olive))
-    solids.push(block(18.0, 20.0, 14.0, 16.0, 1.6, slate))
+    // Moved +2 m on X so ladder tower B does not overlap this cover.
+    solids.push(block(20.0, 22.0, 14.0, 16.0, 1.6, slate))
+    // Obstacle course: low steps and scramble blocks on the right.
+    solids.push(block(9.0, 10.5, 10.0, 11.5, 0.5, wood))
+    solids.push(block(10.5, 12.0, 10.0, 11.5, 0.85, sand))
+    solids.push(block(12.5, 14.5, 9.5, 11.5, 1.25, slate))
+    solids.push(block(15.5, 18.5, 8.5, 11.0, 2.5, olive))
+    // Ladder towers.
+    solids.push(block(10.0, 13.0, 13.0, 17.0, 4.5, slate))
+    solids.push(block(16.0, 19.0, 13.0, 16.0, 7.0, rust))
+    // Extra cover and a low hurdle on the left approach.
+    solids.push(block(-9.5, -8.0, 14.0, 15.5, 1.4, wood))
+    solids.push(block(-7.0, -4.5, 19.0, 19.5, 0.8, olive))
     solids
+}
+
+pub fn arena_ladders() -> Vec<Ladder> {
+    let ladders: Vec<Ladder> = []
+    ladders.push(Ladder {
+        base: v3(11.5, 0.0, 17.0),
+        top: 4.5,
+        normal: v3(0.0, 0.0, 1.0),
+    })
+    ladders.push(Ladder {
+        base: v3(17.5, 0.0, 16.0),
+        top: 7.0,
+        normal: v3(0.0, 0.0, 1.0),
+    })
+    ladders
 }
 
 /// Hit points of a fresh target: a board takes 6, an orb takes 3.
@@ -109,6 +136,8 @@ pub fn new_state() -> State {
         switch_left: 0.0,
         bloom: 0.0,
         spread: 0.0,
+        streak: 0,
+        rest: 0.0,
         flash_t: 0.0,
         hit_t: 0.0,
         kill_t: 0.0,
@@ -120,6 +149,8 @@ pub fn new_state() -> State {
         cam,
         weapon,
         solids: arena_solids(),
+        ladders: arena_ladders(),
+        climb: climb_idle(),
         targets: arena_targets(),
         tracers: [],
         sparks: [],

@@ -214,6 +214,166 @@ test "HUD differs per weapon" {
     assert hud_differs(RIFLE, SHOTGUN)
 }
 
+/// Renders one frame through the host-sized buffer, checking the invariants.
+priv fn render_checked(s: State, mut data: Vec<f32>) -> u64 {
+    let count = render(s, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    assert count > 0
+    assert count % 3 == 0
+    assert count < 30_000
+    assert_finite(data.view_of(), count.to_u64() * 8)
+    count.to_u64()
+}
+
+test "walking onto tower A's ladder and climbing partway renders finite bounded frames" {
+    let s = new_state()
+    let input = render_idle()
+    s.player.pos = v3(11.5, 0.0, 17.5)
+    s.player.body_yaw = 0.0
+    s.cam.yaw = 0.0
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_LADDER
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let count = render_checked(s, mut data)
+    dbg(count)
+    for _ in 0..60 {
+        step(mut s, input)
+        assert s.climb.mode == CLIMB_LADDER
+        let _ = render_checked(s, mut data)
+    }
+    assert s.player.pos.y > 1.0
+    assert s.player.walk_phase > 0.0
+}
+
+test "scrambling up the 1.25 m and 2.5 m blocks renders finite bounded frames" {
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let starts: [V3; 2] = [v3(13.5, 0.0, 11.9), v3(17.0, 0.0, 11.4)]
+    let tops: [f32; 2] = [1.25, 2.5]
+    for b in 0..2 {
+        let s = new_state()
+        s.player.pos = starts[b]
+        s.player.body_yaw = 0.0
+        s.cam.yaw = 0.0
+        let input = render_idle()
+        input.move_z = 1.0
+        input.jump = true
+        step(mut s, input)
+        assert s.climb.mode == CLIMB_SCRAMBLE
+        input.jump = false
+        let frames: u64 = 0
+        let after_lip: u64 = 0
+        while s.climb.mode == CLIMB_SCRAMBLE && frames < 300 {
+            let _ = render_checked(s, mut data)
+            if s.climb.t >= 0.7 { after_lip += 1 }
+            step(mut s, input)
+            frames += 1
+        }
+        assert frames > 0
+        assert after_lip > 0
+        assert s.climb.mode == CLIMB_NONE
+        assert s.player.on_ground
+        assert std.f32.abs(s.player.pos.y - tops[b]) < 0.01
+    }
+}
+
+test "mounting back onto the ladder from the tower top renders finite bounded frames" {
+    let s = new_state()
+    s.player.pos = v3(11.5, 4.5, 16.7)
+    s.player.on_ground = true
+    s.cam.yaw = std.f32.PI
+    let input = render_idle()
+    input.move_z = 1.0
+    step(mut s, input)
+    assert s.climb.mode == CLIMB_MOUNT
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let mounts: u64 = 0
+    let ledges: u64 = 0
+    for _ in 0..80 {
+        if s.climb.mode == CLIMB_MOUNT { mounts += 1 }
+        if s.climb.mode == CLIMB_LADDER { ledges += 1 }
+        let _ = render_checked(s, mut data)
+        input.move_z = 0.0
+        step(mut s, input)
+    }
+    assert mounts > 0
+    assert ledges > 0
+}
+
+priv fn hud_of(s: State, mut data: Vec<f32>) -> u64 {
+    let pen = pen_of(s.cam, 16.0 / 9.0)
+    draw_hud(mut pen, mut data.items.slice_mut(0, HUD_FLOATS), s)
+    pen.at / 8
+}
+
+priv fn hud_same(a: State, b: State) -> bool {
+    let da: Vec<f32> = Vec.filled(HUD_FLOATS, 0.0)
+    let db: Vec<f32> = Vec.filled(HUD_FLOATS, 0.0)
+    let na = hud_of(a, mut da)
+    let nb = hud_of(b, mut db)
+    if na == 0 || nb == 0 || na != nb { return false }
+    for i in 0..na * 8 {
+        if da[i] != db[i] { return false }
+    }
+    true
+}
+
+/// A crouched, aiming player whose muzzle is blocked by the crate.
+priv fn hud_blocked_state() -> State {
+    let s = crate_state()
+    let input = render_idle()
+    input.aim = true
+    input.crouch = true
+    step(mut s, input)
+    input.crouch = false
+    for _ in 0..30 { step(mut s, input) }
+    s
+}
+
+test "HUD differs while climbing and hides crosshair, reload bar, markers and blocked X" {
+    let walking = new_state()
+    walking.weapon.spread = 0.045
+    let climbing = new_state()
+    climbing.weapon.spread = 0.045
+    climbing.climb.mode = CLIMB_LADDER
+    climbing.climb.t = 0.4
+    assert !hud_same(walking, climbing)
+    let scratch: Vec<f32> = Vec.filled(HUD_FLOATS, 0.0)
+    assert hud_of(climbing, mut scratch) > 0
+
+    // No crosshair: spread does not change the climbing HUD.
+    let wide = new_state()
+    wide.weapon.spread = 0.2
+    wide.climb.mode = CLIMB_LADDER
+    assert hud_same(climbing, wide)
+
+    // No reload bar: a reload in progress draws nothing while climbing.
+    let reloading = new_state()
+    reloading.weapon.spread = 0.045
+    reloading.climb.mode = CLIMB_LADDER
+    reloading.weapon.reload_left = 1.0
+    assert hud_same(climbing, reloading)
+
+    // No blocked X: behind the crate it draws the same as with the crate gone.
+    let blocked = hud_blocked_state()
+    let clear = hud_blocked_state()
+    clear.solids.clear()
+    assert shot_blocked(blocked)
+    assert !shot_blocked(clear)
+    assert !hud_same(blocked, clear)
+    blocked.climb.mode = CLIMB_LADDER
+    clear.climb.mode = CLIMB_LADDER
+    assert hud_same(blocked, clear)
+
+    // No hit or kill markers while climbing.
+    let hit = hud_blocked_state()
+    hit.climb.mode = CLIMB_LADDER
+    hit.weapon.hit_t = 0.1
+    hit.weapon.kill_t = 0.1
+    let calm = hud_blocked_state()
+    calm.climb.mode = CLIMB_LADDER
+    assert hud_same(hit, calm)
+}
+
 priv fn render_idle() -> Input {
     Input {
         dt: 1.0 / 60.0,

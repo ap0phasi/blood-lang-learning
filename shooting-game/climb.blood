@@ -1,0 +1,372 @@
+namespace shooter
+
+// Scrambling up ledges, ladders and mounts onto ladders.
+
+priv const CL_RADIUS: f32 = 0.35
+priv const CL_HEIGHT: f32 = 1.8
+priv const CL_CROUCH_TIME: f32 = 0.15
+priv const CL_STRIDE: f32 = 4.0 // matches player walk_phase rate
+priv const CLIMB_SPEED: f32 = 2.2
+priv const MIN_SCRAMBLE_H: f32 = 0.95
+priv const MAX_SCRAMBLE_H: f32 = 2.6
+priv const SIDE_REACH: f32 = 0.7
+priv const LAND_IN: f32 = 0.45
+priv const RISE_OUT: f32 = 0.35
+priv const GRAB_DIST: f32 = 0.45
+priv const TOP_REACH: f32 = 0.6
+priv const STEP_OFF: f32 = 0.6
+priv const BAIL_SIDE: f32 = 3.0
+priv const BAIL_UP: f32 = 2.5
+priv const LIP: f32 = 0.7
+priv const OVER_TIME: f32 = 0.45
+priv const MOUNT_TIME: f32 = 0.45
+priv const LADDER_TOP_DROP: f32 = 0.9
+
+pub fn climb_idle() -> Climb {
+    Climb {
+        mode: CLIMB_NONE,
+        t: 0.0,
+        dur: 0.0,
+        from: v3(0.0, 0.0, 0.0),
+        to: v3(0.0, 0.0, 0.0),
+        normal: v3(0.0, 0.0, 0.0),
+        ladder: 0,
+        latch: false,
+    }
+}
+
+pub fn climb_active(s: State) -> bool { s.climb.mode != CLIMB_NONE }
+
+priv fn ease(u: f32) -> f32 { std.f32.smoothstep(0.0, 1.0, clampf(u, 0.0, 1.0)) }
+
+/// Feet position along the scripted path of `c` at progress `t`.
+pub fn climb_pos(c: Climb, t: f32) -> V3 {
+    let p = clampf(t, 0.0, 1.0)
+    if c.mode == CLIMB_MOUNT {
+        // Out over the edge, then down to the upper ladder position.
+        let mid = v3(c.to.x, c.from.y, c.to.z)
+        if p < 0.3 {
+            lerp(c.from, mid, ease(p / 0.3))
+        } else {
+            lerp(mid, c.to, ease((p - 0.3) / 0.7))
+        }
+    } else {
+        // The landing point is 0.45 m in from the face, so the rise line is
+        // 0.8 m out along the normal from it (0.35 m from the face).
+        let mid = v3(c.to.x + c.normal.x * 0.8, c.to.y, c.to.z + c.normal.z * 0.8)
+        if p < LIP {
+            lerp(c.from, mid, ease(p / LIP))
+        } else {
+            lerp(mid, c.to, (p - LIP) / (1.0 - LIP))
+        }
+    }
+}
+
+priv fn wall_yaw(n: V3) -> f32 { std.f32.atan2(0.0 - n.x, n.z) }
+
+priv fn face_normal(i: u64) -> V3 {
+    if i == 0 {
+        v3(1.0, 0.0, 0.0)
+    } else if i == 1 {
+        v3(0.0 - 1.0, 0.0, 0.0)
+    } else if i == 2 {
+        v3(0.0, 0.0, 1.0)
+    } else {
+        v3(0.0, 0.0, 0.0 - 1.0)
+    }
+}
+
+/// Signed distance from the face whose outward normal is `n` to `p` (positive
+/// on the open-air side).
+priv fn face_distance(b: Solid, n: V3, p: V3) -> f32 {
+    if n.x > 0.5 {
+        p.x - b.max.x
+    } else if n.x < 0.0 - 0.5 {
+        b.min.x - p.x
+    } else if n.z > 0.5 {
+        p.z - b.max.z
+    } else {
+        b.min.z - p.z
+    }
+}
+
+/// True when the player's centre projects inside the face span (not a corner).
+priv fn in_face_span(b: Solid, n: V3, p: V3) -> bool {
+    if std.f32.abs(n.x) > 0.5 {
+        p.z > b.min.z && p.z < b.max.z
+    } else {
+        p.x > b.min.x && p.x < b.max.x
+    }
+}
+
+priv fn circle_hits(b: Solid, x: f32, z: f32) -> bool {
+    let dx = x - clampf(x, b.min.x, b.max.x)
+    let dz = z - clampf(z, b.min.z, b.max.z)
+    dx * dx + dz * dz < CL_RADIUS * CL_RADIUS
+}
+
+/// Standing room for a body at `p` (its feet): nothing else occupies the space
+/// it would stand in.
+priv fn standing_room(solids: Vec<Solid>, p: V3) -> bool {
+    for i in 0..solids.len() {
+        let b = solids[i]
+        if b.max.y <= p.y + 0.01 || b.min.y >= p.y + CL_HEIGHT - 0.01 { continue }
+        if circle_hits(b, p.x, p.z) { return false }
+    }
+    true
+}
+
+/// True when `p` lies over the top surface of `b` (not beyond its far edge).
+priv fn over_top(b: Solid, p: V3) -> bool {
+    p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z
+}
+
+/// Starts a ladder auto-mount from the ground or a MOUNT from the top.
+pub fn try_start_auto(mut s: State, input: Input, wish: V3) -> bool {
+    if s.climb.latch { return false }
+    let p = s.player.pos
+    for i in 0..s.ladders.len() {
+        let l = s.ladders[i]
+        let sx = l.base.x + l.normal.x * RISE_OUT
+        let sz = l.base.z + l.normal.z * RISE_OUT
+        if std.f32.abs(p.y - l.base.y) > 0.3 { continue }
+        let dx = p.x - sx
+        let dz = p.z - sz
+        if std.f32.hypot(dx, dz) > GRAB_DIST { continue }
+        let inward = v3(0.0 - l.normal.x, 0.0, 0.0 - l.normal.z)
+        if dot(wish, inward) <= 0.6 { continue }
+        enter_ladder(mut s, i)
+        if input.jump { s.player.jump_spent = true }
+        return true
+    }
+    for i in 0..s.ladders.len() {
+        let l = s.ladders[i]
+        if std.f32.abs(p.y - l.top) > 0.2 { continue }
+        let rel = sub(p, l.base)
+        let out = rel.x * l.normal.x + rel.z * l.normal.z
+        if out > 0.0 || out < 0.0 - TOP_REACH { continue }
+        let tangent = v3(0.0 - l.normal.z, 0.0, l.normal.x)
+        let lateral = rel.x * tangent.x + rel.z * tangent.z
+        if std.f32.abs(lateral) > GRAB_DIST { continue }
+        if dot(wish, l.normal) <= 0.6 { continue }
+        let from = p
+        let upper = v3(sx_of(l), l.top - LADDER_TOP_DROP, sz_of(l))
+        s.climb.mode = CLIMB_MOUNT
+        s.climb.t = 0.0
+        s.climb.dur = MOUNT_TIME
+        s.climb.from = from
+        s.climb.to = upper
+        s.climb.normal = l.normal
+        s.climb.ladder = i
+        s.climb.latch = false
+        s.player.body_yaw = wall_yaw(l.normal)
+        s.player.vel = v3(0.0, 0.0, 0.0)
+        s.player.vel_y = 0.0
+        s.player.speed = 0.0
+        s.player.on_ground = false
+        if input.jump { s.player.jump_spent = true }
+        return true
+    }
+    false
+}
+
+priv fn sx_of(l: Ladder) -> f32 { l.base.x + l.normal.x * RISE_OUT }
+
+priv fn sz_of(l: Ladder) -> f32 { l.base.z + l.normal.z * RISE_OUT }
+
+priv fn enter_ladder(mut s: State, i: u64) {
+    let l = s.ladders[i]
+    let upper = l.top - LADDER_TOP_DROP
+    let y = clampf(s.player.pos.y, l.base.y, upper)
+    s.player.pos = v3(sx_of(l), y, sz_of(l))
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.speed = 0.0
+    s.player.on_ground = false
+    s.climb.mode = CLIMB_LADDER
+    s.climb.t = 0.0
+    s.climb.dur = 0.0
+    s.climb.from = s.player.pos
+    s.climb.to = s.player.pos
+    s.climb.normal = l.normal
+    s.climb.ladder = i
+    s.climb.latch = false
+    s.player.body_yaw = wall_yaw(l.normal)
+}
+
+/// Starts a ledge scramble on a fresh jump press, if one is in reach.
+pub fn try_start_scramble(mut s: State, input: Input, wish: V3) -> bool {
+    let p = s.player.pos
+    let moving = length(wish) > 0.01
+    let facing: V3 = if moving { normalize(wish) } else { forward_of(s.player.body_yaw, 0.0) }
+    let found = false
+    let best_d: f32 = SIDE_REACH + 1.0
+    let best_n = v3(0.0, 0.0, 0.0)
+    let best_to = p
+    let best_h: f32 = 0.0
+    for si in 0..s.solids.len() {
+        let b = s.solids[si]
+        let h = b.max.y - p.y
+        if h <= MIN_SCRAMBLE_H || h > MAX_SCRAMBLE_H { continue }
+        if b.min.y > p.y + 0.5 { continue }
+        for fi in 0..4 {
+            let n = face_normal(fi)
+            let d = face_distance(b, n, p)
+            if d < 0.0 || d > SIDE_REACH { continue }
+            if !in_face_span(b, n, p) { continue }
+            let inward = v3(0.0 - n.x, 0.0, 0.0 - n.z)
+            if dot(facing, inward) <= 0.6 { continue }
+            let landing = v3(p.x - n.x * (d + LAND_IN), b.max.y, p.z - n.z * (d + LAND_IN))
+            if !over_top(b, landing) { continue }
+            if !standing_room(s.solids, landing) { continue }
+            if d < best_d {
+                best_d = d
+                best_n = n
+                best_to = landing
+                best_h = h
+                found = true
+            }
+        }
+    }
+    if !found { return false }
+    s.climb.mode = CLIMB_SCRAMBLE
+    s.climb.t = 0.0
+    s.climb.dur = 0.25 + 0.45 * best_h
+    s.climb.from = p
+    s.climb.to = best_to
+    s.climb.normal = best_n
+    s.climb.ladder = 0
+    s.player.body_yaw = wall_yaw(best_n)
+    s.player.jump_spent = true
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.speed = 0.0
+    s.player.on_ground = false
+    true
+}
+
+priv fn bounce_off(mut s: State, leave_ladder: bool) {
+    let n = s.climb.normal
+    let hop = v3(n.x * BAIL_SIDE, 0.0, n.z * BAIL_SIDE)
+    s.climb.mode = CLIMB_NONE
+    s.climb.t = 0.0
+    s.climb.dur = 0.0
+    if leave_ladder { s.climb.latch = true }
+    s.player.vel = hop
+    s.player.vel_y = BAIL_UP
+    s.player.on_ground = false
+    s.player.speed = BAIL_SIDE
+}
+
+priv fn hold_still(mut s: State) {
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.speed = 0.0
+    s.player.on_ground = false
+}
+
+pub fn update_climb(mut s: State, input: Input, dt: f32) {
+    if s.climb.mode == CLIMB_NONE { return }
+
+    // Climbing always stands the player up and eases the crouch away.
+    s.player.crouched = false
+    s.player.crouch_t = std.f32.max(s.player.crouch_t - dt / CL_CROUCH_TIME, 0.0)
+
+    // A fresh jump press bails from an early scramble or a ladder. Any jump
+    // press during a climb is consumed so it cannot fire again on landing.
+    if input.jump && !s.player.jump_spent {
+        s.player.jump_spent = true
+        if s.climb.mode == CLIMB_LADDER {
+            bounce_off(mut s, true)
+            return
+        }
+        if s.climb.mode == CLIMB_SCRAMBLE && s.climb.t < LIP {
+            bounce_off(mut s, false)
+            return
+        }
+    }
+
+    if s.climb.mode == CLIMB_LADDER {
+        update_ladder(mut s, input, dt)
+        return
+    }
+
+    let dur = s.climb.dur
+    if dur <= 0.0 { return }
+    s.climb.t = s.climb.t + dt / dur
+    if s.climb.t >= 1.0 {
+        s.climb.t = 1.0
+        let end = s.climb.to
+        if s.climb.mode == CLIMB_MOUNT {
+            s.climb.mode = CLIMB_LADDER
+            s.climb.t = 0.0
+            s.climb.dur = 0.0
+            s.climb.from = end
+            s.climb.to = end
+            s.player.pos = end
+            hold_still(mut s)
+        } else {
+            s.player.pos = end
+            s.climb.mode = CLIMB_NONE
+            s.climb.t = 0.0
+            s.climb.dur = 0.0
+            s.player.vel = v3(0.0, 0.0, 0.0)
+            s.player.vel_y = 0.0
+            s.player.speed = 0.0
+            s.player.on_ground = true
+        }
+        return
+    }
+    s.player.pos = climb_pos(s.climb, s.climb.t)
+    hold_still(mut s)
+    s.player.body_yaw = wall_yaw(s.climb.normal)
+}
+
+priv fn update_ladder(mut s: State, input: Input, dt: f32) {
+    let idx = s.climb.ladder
+    if idx >= s.ladders.len() {
+        s.climb.mode = CLIMB_NONE
+        s.climb.t = 0.0
+        s.climb.latch = true
+        return
+    }
+    let l = s.ladders[idx]
+    let sx = sx_of(l)
+    let sz = sz_of(l)
+    let lower = l.base.y
+    let upper = l.top - LADDER_TOP_DROP
+    let y = clampf(s.player.pos.y, lower, upper)
+    hold_still(mut s)
+    s.player.body_yaw = wall_yaw(l.normal)
+
+    if input.move_z < 0.0 && y <= lower + 0.0001 {
+        // Step off at the bottom, 0.6 m out from the face.
+        s.player.pos = v3(l.base.x + l.normal.x * STEP_OFF, lower, l.base.z + l.normal.z * STEP_OFF)
+        s.climb.mode = CLIMB_NONE
+        s.climb.t = 0.0
+        s.climb.latch = true
+        s.player.on_ground = true
+        return
+    }
+    if input.move_z > 0.0 && y >= upper - 0.0001 {
+        // Climb over the top along the scramble path.
+        let from = v3(sx, y, sz)
+        let to = v3(l.base.x - l.normal.x * LAND_IN, l.top, l.base.z - l.normal.z * LAND_IN)
+        s.player.pos = from
+        s.climb.mode = CLIMB_SCRAMBLE
+        s.climb.t = 0.0
+        s.climb.dur = OVER_TIME
+        s.climb.from = from
+        s.climb.to = to
+        s.climb.normal = l.normal
+        s.climb.ladder = idx
+        s.climb.latch = true
+        s.player.body_yaw = wall_yaw(l.normal)
+        return
+    }
+
+    let ny = clampf(y + input.move_z * CLIMB_SPEED * dt, lower, upper)
+    let moved = std.f32.abs(ny - y)
+    s.player.pos = v3(sx, ny, sz)
+    s.player.walk_phase = std.f32.rem_euclid(s.player.walk_phase + moved * CL_STRIDE, std.f32.TAU)
+}

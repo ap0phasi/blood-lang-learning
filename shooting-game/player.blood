@@ -115,6 +115,15 @@ pub fn update_player(mut s: State, input: Input) {
     let dt = clampf(input.dt, 0.0, MAX_DT)
     if dt <= 0.0 { return }
 
+    // Release re-arms the jump press edge.
+    if !input.jump { s.player.jump_spent = false }
+    // Leaving a ladder disables auto-mount until the move keys are neutral.
+    if s.climb.latch && input.move_x == 0.0 && input.move_z == 0.0 { s.climb.latch = false }
+    if climb_active(s) {
+        update_climb(mut s, input, dt)
+        return
+    }
+
     // Crouch toggles on press, only while grounded.
     let crouch_pressed = input.crouch && !s.player.crouch_was
     s.player.crouch_was = input.crouch
@@ -130,7 +139,6 @@ pub fn update_player(mut s: State, input: Input) {
         if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
     }
     // Jumping while crouched only stands up.
-    if !input.jump { s.player.jump_spent = false }
     let jump_ok = input.jump && s.player.on_ground && !s.player.jump_spent
     if input.jump && s.player.crouched {
         if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
@@ -156,6 +164,19 @@ pub fn update_player(mut s: State, input: Input) {
     } else {
         WALK_SPEED
     }
+    if s.player.on_ground && try_start_auto(mut s, input, wish) {
+        update_climb(mut s, input, dt)
+        return
+    }
+    // A fresh jump press scrambles on the ground or in midair. In midair a
+    // miss is consumed so it cannot jump again on landing.
+    if input.jump && !s.player.jump_spent && !s.player.crouched {
+        if try_start_scramble(mut s, input, wish) {
+            update_climb(mut s, input, dt)
+            return
+        }
+        if !s.player.on_ground { s.player.jump_spent = true }
+    }
     let rate: f32 = if s.player.on_ground { 14.0 } else { 4.0 }
     s.player.vel.x = approach(s.player.vel.x, wish.x * top, rate, dt)
     s.player.vel.z = approach(s.player.vel.z, wish.z * top, rate, dt)
@@ -169,6 +190,7 @@ pub fn update_player(mut s: State, input: Input) {
     if jump_ok {
         s.player.vel_y = JUMP_SPEED
         s.player.on_ground = false
+        s.player.jump_spent = true
     }
     let floor = support(s.solids, next)
     let y = next.y + s.player.vel_y * dt - 0.5 * GRAVITY * dt * dt
@@ -237,12 +259,13 @@ pub fn update_camera(mut s: State, input: Input) {
     s.cam.side_t = clampf(s.cam.side, s.cam.side_t - side_step, s.cam.side_t + side_step)
 
     // The smoothed sprint kick is whatever the last FOV had on top of the aim FOV.
+    let climbing = climb_active(s)
     let kick = clampf(s.cam.fov - aim_fov(s.cam.aim_t), 0.0, SPRINT_FOV)
     let step = dt / AIM_TIME
-    let goal: f32 = if input.aim { 1.0 } else { 0.0 }
+    let goal: f32 = if input.aim && !climbing { 1.0 } else { 0.0 }
     s.cam.aim_t = clampf(goal, s.cam.aim_t - step, s.cam.aim_t + step)
     let t = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
-    let running = sprinting(input) && s.player.speed > WALK_SPEED + 0.3
+    let running = !climbing && sprinting(input) && s.player.speed > WALK_SPEED + 0.3
     let kick_goal: f32 = if running { SPRINT_FOV } else { 0.0 }
     s.cam.fov = aim_fov(s.cam.aim_t) + approach(kick, kick_goal, 8.0, dt)
 
