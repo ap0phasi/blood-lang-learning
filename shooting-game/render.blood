@@ -807,6 +807,212 @@ priv fn draw_player(mut pen: Pen, mut out: [f32], s: State) {
     draw_arms(mut pen, mut out, s)
 }
 
+/// Per-weapon bot colours, already flashed toward white when hit.
+priv struct BotLook {
+    jacket: V3
+    helmet: V3
+    visor: V3
+    trousers: V3
+    boot: V3
+    skin: V3
+    metal: V3
+    belt: V3
+    pack: V3
+}
+
+/// Enemy jacket colours: crimson rifle, indigo pistol, mustard shotgun.
+priv fn bot_look(b: Bot) -> BotLook {
+    let base_jacket = if b.kind == PISTOL {
+        v3(0.38, 0.22, 0.72)
+    } else if b.kind == SHOTGUN {
+        v3(0.84, 0.68, 0.12)
+    } else {
+        v3(0.72, 0.09, 0.10)
+    }
+    let flash = clampf(b.flash_t / 0.12, 0.0, 1.0) * 0.85
+    let w = white()
+    BotLook {
+        jacket: lerp(base_jacket, w, flash),
+        helmet: lerp(v3(0.14, 0.15, 0.19), w, flash),
+        visor: lerp(v3(0.55, 0.95, 1.0), w, flash),
+        trousers: lerp(v3(0.17, 0.19, 0.27), w, flash),
+        boot: lerp(v3(0.10, 0.09, 0.08), w, flash),
+        skin: lerp(v3(0.86, 0.66, 0.50), w, flash),
+        metal: lerp(v3(0.13, 0.14, 0.16), w, flash),
+        belt: lerp(v3(0.12, 0.10, 0.09), w, flash),
+        pack: lerp(v3(0.16, 0.18, 0.22), w, flash),
+    }
+}
+
+/// Side-to-side stagger roll while stunned; always leaning a little so the
+/// stagger reads even when the wobble phase is near zero.
+priv fn bot_roll(b: Bot, time: f32) -> f32 {
+    if !b.alive || b.stun_t <= 0.0 { return 0.0 }
+    let stun = clampf(b.stun_t / BOT_STUN, 0.0, 1.0)
+    (0.12 + 0.18 * std.f32.sin(time * 26.0)) * stun
+}
+
+/// Forward hunch while stunned.
+priv fn bot_hunch(b: Bot) -> f32 {
+    if !b.alive || b.stun_t <= 0.0 { return 0.0 }
+    clampf(b.stun_t / BOT_STUN, 0.0, 1.0) * 0.14
+}
+
+/// Backward topple angle while falling after death (0..~PI/2 over 0.6 s).
+priv fn bot_fall(b: Bot) -> f32 {
+    if b.alive || b.down_t <= 0.0 { return 0.0 }
+    let p = clampf(1.0 - b.down_t / 0.6, 0.0, 1.0)
+    let s = p * p * (3.0 - 2.0 * p)
+    s * std.f32.PI * 0.5 * 0.96
+}
+
+/// Rotates a bot-local vector (x right, y up, z forward) by stun and fall.
+priv fn bot_rot(b: Bot, time: f32, v: V3) -> V3 {
+    let roll = bot_roll(b, time)
+    let cr = std.f32.cos(roll)
+    let sr = std.f32.sin(roll)
+    let x1 = v.x * cr - v.y * sr
+    let y1 = v.x * sr + v.y * cr
+    let z1 = v.z
+    // Negative pitch hunches forward while stunned; positive topples backward.
+    let pitch = bot_fall(b) - bot_hunch(b)
+    let cf = std.f32.cos(pitch)
+    let sf = std.f32.sin(pitch)
+    let y2 = y1 * cf + z1 * sf
+    let z2 = 0.0 - y1 * sf + z1 * cf
+    v3(x1, y2, z2)
+}
+
+/// A bot-local offset to world space, pivoting low so a fallen body rests on
+/// the floor.
+priv fn bot_point(b: Bot, time: f32, local: V3) -> V3 {
+    let pivot = v3(0.0, 0.15, 0.0)
+    let rel = sub(local, pivot)
+    add(b.pos, add(pivot, bot_rot(b, time, rel)))
+}
+
+/// A box in the bot's frame, rotated by stun/fall.
+priv fn bot_part(mut pen: Pen, mut out: [f32], b: Bot, time: f32, at: V3, half: V3, color: V3) {
+    let c = bot_point(b, time, at)
+    let ax = bot_rot(b, time, v3(half.x, 0.0, 0.0))
+    let ay = bot_rot(b, time, v3(0.0, half.y, 0.0))
+    let az = bot_rot(b, time, v3(0.0, 0.0, half.z))
+    cuboid(mut pen, mut out, c, ax, ay, az, color, scale(color, 1.1))
+}
+
+/// A square-section limb between two bot-local points.
+priv fn bot_limb(mut pen: Pen, mut out: [f32], b: Bot, time: f32, from: V3, to: V3, half: f32, color: V3) {
+    limb(mut pen, mut out, bot_point(b, time, from), bot_point(b, time, to), half, color)
+}
+
+/// A bot leg with a straight swing and a small forward knee bend.
+priv fn bot_leg(
+    mut pen: Pen,
+    mut out: [f32],
+    b: Bot,
+    time: f32,
+    x: f32,
+    angle: f32,
+    trousers: V3,
+    boot: V3,
+) {
+    let hip = v3(x, 0.92, 0.0)
+    let swing = v3(0.0, 0.0 - std.f32.cos(angle), std.f32.sin(angle))
+    let ankle = add(hip, scale(swing, 0.86))
+    let mid = scale(add(hip, ankle), 0.5)
+    let knee = add(mid, v3(0.0, 0.0, 0.06))
+    let r = bot_rot(b, time, v3(1.0, 0.0, 0.0))
+    bone(mut pen, mut out, bot_point(b, time, hip), bot_point(b, time, knee), r, 0.10, 0.11, trousers)
+    bone(mut pen, mut out, bot_point(b, time, knee), bot_point(b, time, ankle), r, 0.10, 0.11, trousers)
+    bot_part(mut pen, mut out, b, time, add(ankle, v3(0.0, 0.0, 0.04)), v3(0.11, 0.06, 0.16), boot)
+}
+
+/// Both arms and the weapon, pointing along body_yaw/aim_pitch; drooping
+/// while stunned.
+priv fn bot_arms(mut pen: Pen, mut out: [f32], b: Bot, time: f32, look: BotLook) {
+    let stun: f32 = if b.alive { clampf(b.stun_t / BOT_STUN, 0.0, 1.0) } else { 0.0 }
+    let aim = v3(0.0, std.f32.sin(b.aim_pitch), std.f32.cos(b.aim_pitch))
+    let droop = v3(0.0, 0.0 - 0.75, 0.55)
+    let dir = normalize(lerp(aim, droop, 0.85 * stun))
+    let shoulder_r = v3(0.29, 1.42, 0.02)
+    let shoulder_l = v3(0.0 - 0.29, 1.42, 0.02)
+    let drop = 0.28 * stun
+    let jacket = look.jacket
+    let skin = look.skin
+    let metal = look.metal
+    if b.kind == PISTOL {
+        let tip = add(v3(0.20, 1.32 - drop, 0.34), scale(dir, 0.28))
+        let slide_rear = sub(tip, scale(dir, 0.24))
+        let slide_front = sub(tip, scale(dir, 0.04))
+        bot_limb(mut pen, mut out, b, time, slide_rear, slide_front, 0.036, metal)
+        bot_limb(mut pen, mut out, b, time, slide_front, tip, 0.018, metal)
+        let up = v3(0.0, 1.0, 0.0)
+        let grip_top = sub(tip, scale(dir, 0.20))
+        let grip_bottom = add(grip_top, add(scale(up, 0.0 - 0.14), scale(dir, 0.0 - 0.03)))
+        bot_limb(mut pen, mut out, b, time, grip_bottom, grip_top, 0.036, v3(0.26, 0.17, 0.10))
+        let grip_hand = add(grip_top, scale(up, 0.0 - 0.10))
+        let hand_side = add(grip_hand, v3(0.02, 0.0, 0.0))
+        let hand_other = add(grip_hand, v3(0.0 - 0.06, 0.0, 0.0))
+        bot_limb(mut pen, mut out, b, time, shoulder_r, sub(hand_side, scale(dir, 0.03)), 0.05, jacket)
+        bot_limb(mut pen, mut out, b, time, shoulder_l, sub(hand_other, scale(dir, 0.03)), 0.05, jacket)
+        bot_limb(mut pen, mut out, b, time, sub(hand_side, scale(dir, 0.05)), add(hand_side, scale(dir, 0.05)), 0.058, skin)
+        bot_limb(mut pen, mut out, b, time, sub(hand_other, scale(dir, 0.05)), add(hand_other, scale(dir, 0.05)), 0.052, skin)
+    } else if b.kind == SHOTGUN {
+        let tip = add(v3(0.22, 1.32 - drop, 0.30), scale(dir, 0.62))
+        let up = v3(0.0, 1.0, 0.0)
+        let wood = v3(0.44, 0.26, 0.12)
+        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.50)), tip, 0.034, metal)
+        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.74)), sub(tip, scale(dir, 0.44)), 0.055, metal)
+        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 1.02)), sub(tip, scale(dir, 0.70)), 0.052, wood)
+        let pump = add(sub(tip, scale(dir, 0.24)), scale(up, 0.0 - 0.07))
+        bot_limb(mut pen, mut out, b, time, sub(pump, scale(dir, 0.13)), add(pump, scale(dir, 0.13)), 0.048, wood)
+        let grip_hand = add(sub(tip, scale(dir, 0.63)), scale(up, 0.0 - 0.04))
+        let pump_hand = add(pump, scale(up, 0.0 - 0.01))
+        bot_limb(mut pen, mut out, b, time, shoulder_r, grip_hand, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, shoulder_l, pump_hand, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, sub(grip_hand, scale(dir, 0.05)), add(grip_hand, scale(dir, 0.05)), 0.065, skin)
+        bot_limb(mut pen, mut out, b, time, sub(pump_hand, scale(dir, 0.05)), add(pump_hand, scale(dir, 0.05)), 0.06, skin)
+    } else {
+        let tip = add(v3(0.24, 1.32 - drop, 0.30), scale(dir, 0.52))
+        let grip = sub(tip, scale(dir, 0.5))
+        let hold = sub(tip, scale(dir, 0.24))
+        bot_limb(mut pen, mut out, b, time, shoulder_r, grip, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, shoulder_l, sub(hold, v3(0.07, 0.0, 0.0)), 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.75)), sub(tip, scale(dir, 0.22)), 0.045, metal)
+        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.22)), tip, 0.022, metal)
+        let mag = sub(tip, scale(dir, 0.38))
+        bot_limb(mut pen, mut out, b, time, mag, sub(mag, v3(0.0, 0.17, 0.0)), 0.03, metal)
+        bot_limb(mut pen, mut out, b, time, sub(grip, scale(dir, 0.05)), add(grip, scale(dir, 0.05)), 0.065, skin)
+        bot_limb(mut pen, mut out, b, time, sub(hold, scale(dir, 0.05)), add(hold, scale(dir, 0.05)), 0.06, skin)
+    }
+}
+
+/// One bot: hidden while dead and waiting to respawn, falling during down_t.
+priv fn draw_bot(mut pen: Pen, mut out: [f32], b: Bot, time: f32) {
+    if !b.alive && b.down_t <= 0.0 { return }
+    let look = bot_look(b)
+    let swing: f32 = if b.alive && b.speed > 0.2 { 0.6 * std.f32.sin(b.walk_phase) } else { 0.0 }
+    bot_leg(mut pen, mut out, b, time, 0.12, swing, look.trousers, look.boot)
+    bot_leg(mut pen, mut out, b, time, 0.0 - 0.12, 0.0 - swing, look.trousers, look.boot)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 0.94, 0.0), v3(0.22, 0.05, 0.135), look.belt)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.245, 0.0), v3(0.24, 0.255, 0.13), look.jacket)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.25, 0.0 - 0.18), v3(0.14, 0.16, 0.06), look.pack)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.27, 0.135), v3(0.16, 0.15, 0.025), look.pack)
+    bot_part(mut pen, mut out, b, time, v3(0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
+    bot_part(mut pen, mut out, b, time, v3(0.0 - 0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.54, 0.0), v3(0.07, 0.035, 0.07), look.skin)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.69, 0.0), v3(0.145, 0.12, 0.145), look.helmet)
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.825, 0.0 - 0.01), v3(0.05, 0.025, 0.14), scale(look.helmet, 0.8))
+    bot_part(mut pen, mut out, b, time, v3(0.0, 1.70, 0.14), v3(0.115, 0.045, 0.025), look.visor)
+    bot_arms(mut pen, mut out, b, time, look)
+}
+
+priv fn draw_bots(mut pen: Pen, mut out: [f32], bots: Vec<Bot>, time: f32) {
+    for b in bots {
+        draw_bot(mut pen, mut out, b, time)
+    }
+}
+
 /// Height of the floor or highest solid top directly below `p`.
 priv fn ground_under(solids: Vec<Solid>, p: V3) -> f32 {
     let top: f32 = 0.0
@@ -838,6 +1044,11 @@ priv fn draw_shadows(mut pen: Pen, mut out: [f32], s: State) {
     for t in s.targets {
         if t.kind == 1 && t.down_t > 0.0 { continue }
         shadow(mut pen, mut out, s.solids, t.pos, t.radius * 1.1)
+    }
+    for b in s.bots {
+        if b.alive || b.down_t > 0.0 {
+            shadow(mut pen, mut out, s.solids, b.pos, 0.55)
+        }
     }
 }
 
@@ -899,6 +1110,7 @@ pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
     draw_solids(mut pen, mut out, s.solids)
     draw_ladders(mut pen, mut out, s.ladders)
     draw_targets(mut pen, mut out, s.targets)
+    draw_bots(mut pen, mut out, s.bots, s.time)
     draw_player(mut pen, mut out, s)
 
     draw_shadows(mut pen, mut out, s)

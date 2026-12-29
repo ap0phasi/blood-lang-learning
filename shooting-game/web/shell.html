@@ -11,15 +11,28 @@
            background: rgba(0, 0, 0, 0.55); text-align: center; cursor: pointer; user-select: none; }
   .panel[hidden] { display: none; }
   h1 { margin: 0 0 16px; }
+  .modes { display: flex; gap: 14px; margin: 0 0 14px; }
+  .mode-btn { font: inherit; font-weight: 600; color: #fff; padding: 12px 24px; border-radius: 8px;
+              border: 1px solid rgba(255, 255, 255, 0.45); cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+  .mode-btn:hover, .mode-btn:focus-visible { filter: brightness(1.15); outline: 2px solid #fff; outline-offset: 2px; }
+  #mode-range { background: #2563eb; }
+  #mode-pve { background: #b91c1c; }
+  .rules { max-width: 560px; margin: 0 0 14px; color: #ddd; }
   table { border-collapse: collapse; text-align: left; }
   td { padding: 2px 12px; }
+  #hint { margin: 14px 0 0; }
   #error { cursor: auto; user-select: text; white-space: pre-wrap; padding: 24px; background: #300; }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="overlay" class="panel">
-  <h1 id="title">Shooting Range</h1>
+  <h1 id="title">Choose Mode</h1>
+  <div class="modes">
+    <button id="mode-range" class="mode-btn" type="button">Shooting Range</button>
+    <button id="mode-pve" class="mode-btn" type="button">PvE Arena</button>
+  </div>
+  <p class="rules">PvE: head 1 shot, body 4, limb 6 &mdash; same for you.</p>
   <table>
     <tr><td>WASD</td><td>Move</td></tr>
     <tr><td>Shift</td><td>Sprint</td></tr>
@@ -33,7 +46,7 @@
     <tr><td>R</td><td>Reload</td></tr>
     <tr><td>Esc</td><td>Pause</td></tr>
   </table>
-  <p>Click to play</p>
+  <p id="hint">Choose a mode to play</p>
 </div>
 <div id="error" class="panel" hidden></div>
 <script>
@@ -46,8 +59,15 @@ const CROUCH = 32, SWAP = 64, SLOT1 = 128, SLOT2 = 256, SLOT3 = 512;
 
 const canvas = document.getElementById("view");
 const overlay = document.getElementById("overlay");
+const titleEl = document.getElementById("title");
+const hintEl = document.getElementById("hint");
 const query = new URLSearchParams(location.search);
 const demo = query.has("demo");
+const MODE_NAMES = ["Shooting Range", "PvE Arena"];
+
+let e = null;          // WebAssembly exports
+let game = 0;          // current game handle (0 = none)
+let currentMode = query.get("mode") === "pve" ? 1 : 0;
 
 const held = new Set(), seen = new Set();
 const queued = new Map();
@@ -94,15 +114,38 @@ function lock() {
   else p.catch(plainLock);
 }
 
-overlay.addEventListener("click", () => {
-  if (dead) return;
+function updateOverlayText() {
+  titleEl.textContent = game ? "Paused \u2014 " + MODE_NAMES[currentMode] : "Choose Mode";
+  hintEl.textContent = game ? "Click anywhere to resume" : "Choose a mode to play";
+}
+
+function selectMode(mode) {
+  if (dead || !e) return;
+  if (game) e.g_free(game);
+  game = e.g_new_mode(mode);
+  if (!game) {
+    fail(new Error("The game state could not be created."));
+    return;
+  }
+  currentMode = mode;
+  release();
+  if (audio) audio.resume();
+  updateOverlayText();
+  lock();
+}
+
+overlay.addEventListener("click", ev => {
+  if (dead || !game) return;
+  if (ev.target && ev.target.closest && ev.target.closest("button")) return;
   if (audio) audio.resume();
   lock();
 });
+document.getElementById("mode-range").addEventListener("click", () => selectMode(0));
+document.getElementById("mode-pve").addEventListener("click", () => selectMode(1));
 document.addEventListener("pointerlockchange", () => {
   release();
-  overlay.hidden = locked();
-  if (!locked()) document.getElementById("title").textContent = "Paused";
+  if (!demo) overlay.hidden = locked();
+  if (!locked()) updateOverlayText();
 });
 window.addEventListener("blur", release);
 document.addEventListener("contextmenu", e => e.preventDefault());
@@ -227,7 +270,7 @@ async function start() {
   canvas.addEventListener("webglcontextlost", () => fail("The graphics context was lost. Reload the page."));
 
   const bytes = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
-  const e = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+  e = (await WebAssembly.instantiate(bytes, {})).instance.exports;
   if (e.__wasm_call_ctors) e.__wasm_call_ctors();
 
   const alloc = floats => {
@@ -238,8 +281,12 @@ async function start() {
   // Views are made on demand because memory growth detaches old ones.
   const view = (p, floats) => new Float32Array(e.memory.buffer, p, floats);
 
-  const game = e.g_new();
-  if (!game) throw new Error("The game state could not be created.");
+  // The mode buttons create the game; demo (and an explicit ?mode=) start
+  // immediately without a click.
+  if (demo || query.has("mode")) {
+    game = e.g_new_mode(currentMode);
+    if (!game) throw new Error("The game state could not be created.");
+  }
   const inputAt = alloc(8);
   const vertsAt = alloc(MAX_VERTS * VERT_FLOATS);
 
@@ -249,7 +296,7 @@ async function start() {
     audio = new Audio();
     const capacity = audio.sampleRate * 2;
     const soundAt = alloc(capacity);
-    for (let kind = 0; kind < 8; kind++) {
+    for (let kind = 0; kind < 10; kind++) {
       const count = e.g_sound(kind, audio.sampleRate, soundAt, capacity) >>> 0;
       if (!count) continue;
       const buffer = audio.createBuffer(1, count, audio.sampleRate);
@@ -283,12 +330,16 @@ async function start() {
       const dt = last === null ? 0 : Math.min(Math.max((now - last) / 1000, 0), 0.05);
       last = now;
 
+      gl.viewport(0, 0, width, height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (!game) {
+        requestAnimationFrame(frame);
+        return;
+      }
       readInput(view(inputAt, 8), dt, width / height);
       const count = e.g_frame(game, inputAt, 8, vertsAt, MAX_VERTS * VERT_FLOATS) >>> 0;
       if (!count) throw new Error("The game produced no frame.");
 
-      gl.viewport(0, 0, width, height);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(vertsAt, count * VERT_FLOATS));
       gl.drawArrays(gl.TRIANGLES, 0, count);
       playEvents(e.g_events(game) >>> 0);
@@ -298,6 +349,7 @@ async function start() {
     }
   }
   if (demo) overlay.hidden = true;
+  else updateOverlayText();
   requestAnimationFrame(frame);
 }
 

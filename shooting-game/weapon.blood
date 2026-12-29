@@ -25,6 +25,9 @@ priv struct Impact {
     on_target: bool
     target: u64
     solid: bool
+    on_bot: bool
+    bot: u64
+    zone: u32
 }
 
 priv fn ray_floor(origin: V3, dir: V3) -> Option<f32> {
@@ -52,6 +55,9 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
         on_target: false,
         target: 0,
         solid: false,
+        on_bot: false,
+        bot: 0,
+        zone: ZONE_BODY,
     }
     for b in s.solids {
         if ray_box(origin, dir, b.min, b.max) is .Some(t) {
@@ -86,6 +92,23 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
                 best.color = if target.kind == 0 { v3(1.0, 0.35, 0.2) } else { v3(0.3, 0.9, 1.0) }
                 best.on_target = true
                 best.target = i
+                best.on_bot = false
+                best.solid = false
+            }
+        }
+    }
+    for i in 0..s.bots.len() {
+        let bot = s.bots[i]
+        if !bot.alive { continue }
+        if ray_bot(bot, origin, dir, best.dist) is .Some(hit) {
+            if hit.t < best.dist {
+                best.found = true
+                best.dist = hit.t
+                best.color = v3(1.0, 0.35, 0.3)
+                best.on_target = false
+                best.on_bot = true
+                best.bot = i
+                best.zone = hit.zone
                 best.solid = false
             }
         }
@@ -133,6 +156,9 @@ priv fn blocked_shot(s: State) -> Impact {
         on_target: false,
         target: 0,
         solid: false,
+        on_bot: false,
+        bot: 0,
+        zone: ZONE_BODY,
     }
     if !real.found || !real.solid { return clear }
     if real.dist > BLOCK_RANGE { return clear }
@@ -220,7 +246,11 @@ priv fn shoot(mut s: State) {
         s.tracers.push(Tracer { a: muzzle, b: impact.point, life: 0.07 })
         if impact.found {
             burst(mut s, impact.point, normalize(sub(muzzle, impact.point)), impact.color, sparks)
-            if impact.on_target { damage(mut s, impact, spec.damage) }
+            if impact.on_target {
+                damage(mut s, impact, spec.damage)
+            } else if impact.on_bot {
+                hurt_bot(mut s, impact.bot, impact.zone)
+            }
         }
     }
     let kick = lerpf(1.0, 0.5, s.cam.aim_t)

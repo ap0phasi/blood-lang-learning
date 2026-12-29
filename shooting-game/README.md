@@ -4,7 +4,9 @@ An over-the-shoulder third-person shooter written in [Blood](https://github.com/
 
 ## Play
 
-Open `play.html` in Chrome or Edge and click. Nothing to install.
+Open `play.html` in Chrome or Edge. Choose **Shooting Range** or **PvE Arena** on the start screen, then click to play. Nothing to install.
+
+The start/pause overlay shows the controls and the two mode buttons. After a game has started, clicking the overlay background resumes without resetting; Esc pauses and shows the overlay again. Add `?mode=pve` to start in PvE, or `?demo` to skip the overlay and run without pointer lock (for example `?mode=pve&demo`).
 
 | Input | Action |
 |---|---|
@@ -28,6 +30,26 @@ Low ledges (up to about 0.9 m) are jumped as before. Facing a taller one up to 2
 
 The right side of the arena has a test course: low steps, scramble blocks of 1.25 m and 2.5 m, and two ladder towers (4.5 m and 7 m).
 
+## PvE Arena
+
+Pick **PvE Arena** on the start screen to fight three respawning bots in the same arena; one carries the rifle, one the pistol and one the shotgun (each uses that weapon's magazine, fire rate and reload). Range targets are hidden and each bot is colour-coded by weapon.
+
+Every fighter, including you, has **12 health**. A projectile (bullet or individual shotgun pellet) deals damage by the zone it hits:
+
+| Zone | Damage | Hits to kill from full health |
+|---|---|---|
+| Head | 12 | 1 headshot |
+| Body | 3 | 4 body shots |
+| Limb | 2 | 6 limb shots |
+
+Combinations add up (for example 2 body + 2 limb = 10, still alive; 2 body + 3 limb = 12, dead). Shotgun pellets count individually, so a close blast can land several hits and a single head pellet is lethal. The same rules apply to you and to the bots.
+
+- **Stagger and stun:** a non-lethal bot hit stuns it for 0.4 s (it stops moving and firing and leans/staggers), so two body shots set up a headshot. A player hit stuns you for 0.3 s, slows movement to 25% and throws your aim randomly (yaw/pitch kick); you can still fire while re-aiming. Multiple pellets in one blast each deal damage, but the aim throw happens once.
+- **Deaths and respawns:** a bot that reaches 0 health falls, disappears and respawns after 3 s at the spawn point farthest from you. If you die, you are downed for 2 s with a respawn progress bar, then respawn at the start with full health, full magazines and 1 s of invulnerability.
+- **HUD:** bottom-left 12 health pips, top-left kills/deaths counters, health bars above damaged bots, a red hurt vignette on damage/low health, and a dark overlay with a respawn bar while downed. Hit markers are coloured by zone: gold/large for head, white for body, blue for limb.
+
+Bots approach to their weapon's preferred range, strafe, avoid obstacles, fire in bursts/at their cadence and reload when empty. Ladders and climbing remain player-only.
+
 ## Change it
 
 Needs Blood 0.0.26 and LLVM (`clang`, `wasm-ld`).
@@ -42,6 +64,9 @@ blood run     # rebuild play.html
 | Camera distance, zoom, sensitivity, movement | `player.blood` |
 | Weapon magazines, fire rate, spread, recoil, damage | `arsenal.blood` |
 | Fire control and hit resolution | `weapon.blood` |
+| PvE mode, damage, stun and respawns | `pve.blood` |
+| Bot AI, movement and firing | `bots.blood` |
+| Hit zones | `hit.blood` |
 | Arena, ladders and targets | `world.blood` |
 | Scrambling and ladders | `climb.blood` |
 | Looks and HUD | `render.blood`, `hud.blood` |

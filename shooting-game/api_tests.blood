@@ -55,7 +55,7 @@ test "short input is refused and non-finite input is harmless" {
 
 test "every sound is audible and within range" {
     let out = Vec.filled<f32>(96_000, 0.0)
-    for kind in 0..8 {
+    for kind in 0..10 {
         let count = g_sound(kind.to_u32(), 48_000, mut out).to_u64()
         assert count > 0
         assert count <= out.len()
@@ -80,9 +80,32 @@ test "pistol, shotgun and switch sounds have the right character" {
     assert switching > 0 && switching <= 48_000
 }
 
+priv fn peak_of(samples: [f32], count: u64) -> f32 {
+    let peak: f32 = 0.0
+    for i in 0..count {
+        peak = std.f32.max(peak, std.f32.abs(samples[i]))
+    }
+    peak
+}
+
+test "hurt and bot shot sounds are short with the right level" {
+    let out = Vec.filled<f32>(96_000, 0.0)
+    let rifle = g_sound(0, 48_000, mut out).to_u64()
+    let rifle_peak = peak_of(out, rifle)
+    let hurt = g_sound(8, 48_000, mut out).to_u64()
+    let hurt_peak = peak_of(out, hurt)
+    assert hurt > 9_600 && hurt <= 11_520 // about 0.22 s (0.20..0.24 s)
+    assert hurt_peak > 0.05
+    let bot = g_sound(9, 48_000, mut out).to_u64()
+    let bot_peak = peak_of(out, bot)
+    assert bot > 5_760 && bot <= 7_200 // about 0.14 s (0.12..0.15 s)
+    assert bot_peak > 0.05
+    assert bot_peak < rifle_peak // muted, quieter than the player's rifle
+}
+
 test "sounds respect the buffer, the kind and the rate" {
     let out = Vec.filled<f32>(16, 0.0)
     assert g_sound(3, 48_000, mut out) == 16
-    assert g_sound(8, 48_000, mut out) == 0
+    assert g_sound(10, 48_000, mut out) == 0
     assert g_sound(0, 0, mut out) == 0
 }

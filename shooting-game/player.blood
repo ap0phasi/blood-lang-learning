@@ -25,6 +25,7 @@ priv const AIM_TIME: f32 = 0.18
 priv const CAM_MARGIN: f32 = 0.2
 priv const STRIDE: f32 = 4.0 // walk_phase radians per metre
 priv const MAX_DT: f32 = 0.05
+priv const STUN_SCALE: f32 = 0.25
 
 /// Wraps an angle into [-PI, PI).
 priv fn wrap_angle(a: f32) -> f32 {
@@ -177,6 +178,7 @@ pub fn update_player(mut s: State, input: Input) {
         }
         if !s.player.on_ground { s.player.jump_spent = true }
     }
+    if s.player.stun_t > 0.0 { wish = scale(wish, STUN_SCALE) }
     let rate: f32 = if s.player.on_ground { 14.0 } else { 4.0 }
     s.player.vel.x = approach(s.player.vel.x, wish.x * top, rate, dt)
     s.player.vel.z = approach(s.player.vel.z, wish.z * top, rate, dt)

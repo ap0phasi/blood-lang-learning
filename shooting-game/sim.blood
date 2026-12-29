@@ -3,6 +3,10 @@ namespace shooter
 // One simulation frame.
 
 pub fn step(mut s: State, input: Input) {
+    if s.mode == MODE_PVE {
+        step_pve(mut s, input)
+        return
+    }
     let frame = input
     frame.dt = clampf(input.dt, 0.0, 0.05)
     s.events = 0

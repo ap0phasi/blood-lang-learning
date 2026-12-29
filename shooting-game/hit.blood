@@ -1,0 +1,112 @@
+namespace shooter
+
+// Deterministic hit-zone ray tests against a fighter's body.
+
+@derive(Copy)
+pub struct BodyHit {
+    t: f32
+    zone: u32
+}
+
+pub fn zone_damage(zone: u32) -> i32 {
+    if zone == ZONE_HEAD {
+        DMG_HEAD
+    } else if zone == ZONE_BODY {
+        DMG_BODY
+    } else {
+        DMG_LIMB
+    }
+}
+
+priv fn consider(best: Option<BodyHit>, hit: Option<f32>, zone: u32, range: f32) -> Option<BodyHit> {
+    if hit is .Some(t) {
+        if t > range { return best }
+        if best is .Some(b) {
+            if t < b.t { return .Some(BodyHit { t, zone }) }
+            return best
+        }
+        return .Some(BodyHit { t, zone })
+    }
+    best
+}
+
+/// Nearest hit on a fighter whose feet are at `feet`; the upper parts (head,
+/// body and arms) drop by `0.5 * crouch_t`.
+pub fn ray_fighter_body(feet: V3, crouch_t: f32, origin: V3, dir: V3, range: f32) -> Option<BodyHit> {
+    let drop = 0.5 * crouch_t
+    let head_y = feet.y + 1.68 - drop
+    let best: Option<BodyHit> = consider(
+        .None,
+        ray_sphere(origin, dir, v3(feet.x, head_y, feet.z), 0.20),
+        ZONE_HEAD,
+        range,
+    )
+    // Body.
+    best = consider(
+        best,
+        ray_box(
+            origin,
+            dir,
+            v3(feet.x - 0.23, feet.y + 0.95 - drop, feet.z - 0.16),
+            v3(feet.x + 0.23, feet.y + 1.49 - drop, feet.z + 0.16),
+        ),
+        ZONE_BODY,
+        range,
+    )
+    // Arms.
+    best = consider(
+        best,
+        ray_box(
+            origin,
+            dir,
+            v3(feet.x - 0.40, feet.y + 0.95 - drop, feet.z - 0.13),
+            v3(feet.x - 0.23, feet.y + 1.45 - drop, feet.z + 0.13),
+        ),
+        ZONE_LIMB,
+        range,
+    )
+    best = consider(
+        best,
+        ray_box(
+            origin,
+            dir,
+            v3(feet.x + 0.23, feet.y + 0.95 - drop, feet.z - 0.13),
+            v3(feet.x + 0.40, feet.y + 1.45 - drop, feet.z + 0.13),
+        ),
+        ZONE_LIMB,
+        range,
+    )
+    // Legs.
+    best = consider(
+        best,
+        ray_box(
+            origin,
+            dir,
+            v3(feet.x - 0.17, feet.y, feet.z - 0.14),
+            v3(feet.x - 0.02, feet.y + 0.95, feet.z + 0.14),
+        ),
+        ZONE_LIMB,
+        range,
+    )
+    best = consider(
+        best,
+        ray_box(
+            origin,
+            dir,
+            v3(feet.x + 0.02, feet.y, feet.z - 0.14),
+            v3(feet.x + 0.17, feet.y + 0.95, feet.z + 0.14),
+        ),
+        ZONE_LIMB,
+        range,
+    )
+    best
+}
+
+pub fn ray_player(s: State, origin: V3, dir: V3, range: f32) -> Option<BodyHit> {
+    ray_fighter_body(s.player.pos, s.player.crouch_t, origin, dir, range)
+}
+
+pub fn ray_bot(b: Bot, origin: V3, dir: V3, range: f32) -> Option<BodyHit> {
+    if !b.alive { return .None }
+    ray_fighter_body(b.pos, 0.0, origin, dir, range)
+}

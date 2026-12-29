@@ -374,6 +374,232 @@ test "HUD differs while climbing and hides crosshair, reload bar, markers and bl
     assert hud_same(hit, calm)
 }
 
+test "PvE frames with bots, stun, flash, fall, hurt and downed stay finite and bounded" {
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let s = new_state()
+    start_pve(mut s)
+    assert s.mode == MODE_PVE
+    assert s.bots.len() == BOT_COUNT
+    // Initial PvE view with all three bots alive.
+    let _ = render_checked(s, mut data)
+    // Close bots in view, one of each weapon, walking and aiming.
+    for i in 0..s.bots.len() {
+        s.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        s.bots[i].body_yaw = std.f32.PI
+        s.bots[i].aim_pitch = -0.05
+        s.bots[i].speed = 2.0
+        s.bots[i].walk_phase = 0.8
+    }
+    let _ = render_checked(s, mut data)
+    // Stunned bot: visible stagger (wobble depends on time and stun_t).
+    s.time = 0.13
+    s.bots[0].stun_t = BOT_STUN
+    let _ = render_checked(s, mut data)
+    s.bots[0].stun_t = 0.0
+    // Hit flash.
+    s.bots[1].flash_t = 0.12
+    let _ = render_checked(s, mut data)
+    s.bots[1].flash_t = 0.0
+    // Death fall, then hidden while waiting to respawn.
+    s.bots[2].alive = false
+    s.bots[2].down_t = 0.3
+    s.bots[2].respawn_t = BOT_RESPAWN
+    let _ = render_checked(s, mut data)
+    s.bots[2].down_t = 0.0
+    let _ = render_checked(s, mut data)
+    // Player hurt, then low health.
+    s.player.hurt_t = 0.4
+    let _ = render_checked(s, mut data)
+    s.player.hurt_t = 0.0
+    s.player.hp = 2
+    let _ = render_checked(s, mut data)
+    // Player downed.
+    s.player.dead_t = PLAYER_RESPAWN * 0.5
+    let _ = render_checked(s, mut data)
+}
+
+test "bot stun, hit flash and death fall change the rendered frame" {
+    let base = new_state()
+    start_pve(mut base)
+    for i in 0..base.bots.len() {
+        base.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        base.bots[i].body_yaw = std.f32.PI
+    }
+    base.time = 0.13
+    let stunned = new_state()
+    start_pve(mut stunned)
+    for i in 0..stunned.bots.len() {
+        stunned.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        stunned.bots[i].body_yaw = std.f32.PI
+    }
+    stunned.time = 0.13
+    stunned.bots[0].stun_t = BOT_STUN
+    assert !frame_same(base, stunned)
+    let flashed = new_state()
+    start_pve(mut flashed)
+    for i in 0..flashed.bots.len() {
+        flashed.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        flashed.bots[i].body_yaw = std.f32.PI
+    }
+    flashed.time = 0.13
+    flashed.bots[1].flash_t = 0.12
+    assert !frame_same(base, flashed)
+    let falling = new_state()
+    start_pve(mut falling)
+    for i in 0..falling.bots.len() {
+        falling.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        falling.bots[i].body_yaw = std.f32.PI
+    }
+    falling.time = 0.13
+    falling.bots[2].alive = false
+    falling.bots[2].down_t = 0.3
+    assert !frame_same(base, falling)
+    // Hidden once the fall finishes.
+    let hidden = new_state()
+    start_pve(mut hidden)
+    for i in 0..hidden.bots.len() {
+        hidden.bots[i].pos = v3(-1.6 + i.to_f32() * 1.6, 0.0, 12.0)
+        hidden.bots[i].body_yaw = std.f32.PI
+    }
+    hidden.time = 0.13
+    hidden.bots[2].alive = false
+    hidden.bots[2].down_t = 0.0
+    assert !frame_same(base, hidden)
+}
+
+test "HUD differs between range and PvE" {
+    let range = new_state()
+    let pve = new_state()
+    start_pve(mut pve)
+    assert !hud_same(range, pve)
+    let data: Vec<f32> = Vec.filled(HUD_FLOATS, 0.0)
+    assert hud_of(pve, mut data) > 0
+}
+
+test "bot health bars appear only when a bot is damaged and in front" {
+    let full = new_state()
+    start_pve(mut full)
+    full.bots[0].pos = v3(0.0, 0.0, 8.0)
+    let damaged = new_state()
+    start_pve(mut damaged)
+    damaged.bots[0].pos = v3(0.0, 0.0, 8.0)
+    damaged.bots[0].hp = 6
+    assert !hud_same(full, damaged)
+    let worse = new_state()
+    start_pve(mut worse)
+    worse.bots[0].pos = v3(0.0, 0.0, 8.0)
+    worse.bots[0].hp = 3
+    assert !hud_same(damaged, worse)
+    // A dead, hidden bot shows no bar, same as a full-health bot.
+    let dead = new_state()
+    start_pve(mut dead)
+    dead.bots[0].pos = v3(0.0, 0.0, 8.0)
+    dead.bots[0].alive = false
+    dead.bots[0].hp = 0
+    dead.bots[0].down_t = 0.0
+    assert hud_same(full, dead)
+    // A damaged bot behind the camera is clipped away.
+    let behind = new_state()
+    start_pve(mut behind)
+    behind.bots[0].pos = v3(0.0, 0.0, 26.0)
+    behind.bots[0].hp = 6
+    assert hud_same(full, behind)
+}
+
+test "PvE player health pips change with hp" {
+    let full = new_state()
+    start_pve(mut full)
+    let hurt = new_state()
+    start_pve(mut hurt)
+    hurt.player.hp = 6
+    let low = new_state()
+    start_pve(mut low)
+    low.player.hp = 1
+    assert !hud_same(full, hurt)
+    assert !hud_same(hurt, low)
+    assert !hud_same(full, low)
+}
+
+test "PvE hurt and low-health feedback change the HUD" {
+    let calm = new_state()
+    start_pve(mut calm)
+    let hurt = new_state()
+    start_pve(mut hurt)
+    hurt.player.hurt_t = 0.4
+    assert !hud_same(calm, hurt)
+    let low = new_state()
+    start_pve(mut low)
+    low.player.hp = 2
+    assert !hud_same(calm, low)
+    let low_later = new_state()
+    start_pve(mut low_later)
+    low_later.player.hp = 2
+    low_later.time = 0.3
+    assert !hud_same(low, low_later)
+}
+
+test "downed HUD hides crosshair, reload bar, hit markers and blocked X" {
+    let downed = new_state()
+    start_pve(mut downed)
+    downed.player.dead_t = 1.0
+    downed.weapon.spread = 0.045
+    let other = new_state()
+    start_pve(mut other)
+    other.player.dead_t = 1.0
+    other.weapon.spread = 0.2
+    other.weapon.reload_left = 1.0
+    other.weapon.hit_t = 0.1
+    other.weapon.kill_t = 0.1
+    assert hud_same(downed, other)
+    // The respawn bar fills as dead_t counts down.
+    let later = new_state()
+    start_pve(mut later)
+    later.player.dead_t = 0.5
+    assert !hud_same(downed, later)
+}
+
+test "hit markers differ by zone and kill" {
+    let body = new_state()
+    body.weapon.hit_t = 0.1
+    body.weapon.hit_zone = ZONE_BODY
+    let head = new_state()
+    head.weapon.hit_t = 0.1
+    head.weapon.hit_zone = ZONE_HEAD
+    let limb = new_state()
+    limb.weapon.hit_t = 0.1
+    limb.weapon.hit_zone = ZONE_LIMB
+    let kill = new_state()
+    kill.weapon.kill_t = 0.1
+    kill.weapon.hit_zone = ZONE_HEAD
+    assert !hud_same(body, head)
+    assert !hud_same(body, limb)
+    assert !hud_same(head, limb)
+    assert !hud_same(head, kill)
+}
+
+test "range HUD ignores PvE-only state" {
+    let base = new_state()
+    let odd = new_state()
+    odd.player.hp = 1
+    odd.player.hurt_t = 0.4
+    odd.player.dead_t = 1.0
+    odd.kills = 5
+    odd.deaths = 3
+    assert hud_same(base, odd)
+}
+
+priv fn frame_same(a: State, b: State) -> bool {
+    let da: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let db: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let na = render(a, 16.0 / 9.0, mut da.items.slice_mut(0, HOST_FLOATS))
+    let nb = render(b, 16.0 / 9.0, mut db.items.slice_mut(0, HOST_FLOATS))
+    if na == 0 || nb == 0 || na != nb { return false }
+    for i in 0..na.to_u64() * 8 {
+        if da[i] != db[i] { return false }
+    }
+    true
+}
+
 priv fn render_idle() -> Input {
     Input {
         dt: 1.0 / 60.0,

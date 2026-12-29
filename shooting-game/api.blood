@@ -61,6 +61,23 @@ pub fn g_new() -> u64 {
     }
 }
 
+/// A new game in `mode` (MODE_RANGE or MODE_PVE); other values are the range.
+@export("g_new_mode")
+pub fn g_new_mode(mode: u32) -> u64 {
+    let s = new_state()
+    if mode == MODE_PVE { start_pve(mut s) }
+    match std.hot.try_box_new(s) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// Releases a state created by `g_new` or `g_new_mode`.
+@export("g_free")
+pub fn g_free(h: u64) {
+    let _ = std.hot.try_box_drop<State>(h)
+}
+
 /// Steps one frame and renders it into `out`; returns the vertex count.
 @export("g_frame")
 pub fn g_frame(h: u64, input: [f32], mut out: [f32]) -> u32 {

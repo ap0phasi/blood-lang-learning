@@ -1,0 +1,196 @@
+namespace shooter
+
+// PvE arena mode: setup, damage, death/respawn and the frame step.
+
+pub fn pve_spawn_points() -> Vec<V3> {
+    let points: Vec<V3> = []
+    points.push(v3(0.0, 0.0, -15.0))
+    points.push(v3(-15.0, 0.0, -10.0))
+    points.push(v3(15.0, 0.0, -12.0))
+    points.push(v3(-18.0, 0.0, 5.0))
+    points.push(v3(5.0, 0.0, -25.0))
+    points
+}
+
+pub fn make_bot(id: u32, kind: u32, pos: V3, spawn_at: u32) -> Bot {
+    let spec = spec_of(kind)
+    Bot {
+        id,
+        kind,
+        pos,
+        vel: v3(0.0, 0.0, 0.0),
+        vel_y: 0.0,
+        on_ground: true,
+        body_yaw: 0.0,
+        aim_pitch: 0.0,
+        walk_phase: 0.0,
+        speed: 0.0,
+        hp: FIGHTER_HP,
+        alive: true,
+        down_t: 0.0,
+        respawn_t: 0.0,
+        stun_t: 0.0,
+        flash_t: 0.0,
+        ammo: spec.mag,
+        cooldown: 0.0,
+        reload_left: 0.0,
+        burst_left: 0,
+        fire_pause: 1.5 + 0.4 * id.to_f32(),
+        strafe: if id % 2 == 0 { 1.0 } else { -1.0 },
+        strafe_t: 0.0,
+        think_t: 0.0,
+        spawn_at,
+    }
+}
+
+priv fn reset_weapon(mut s: State) {
+    s.weapon.ammo = [spec_of(RIFLE).mag, spec_of(PISTOL).mag, spec_of(SHOTGUN).mag]
+    s.weapon.cooldown = 0.0
+    s.weapon.reload_left = 0.0
+    s.weapon.switch_left = 0.0
+    s.weapon.bloom = 0.0
+    s.weapon.spread = 0.0
+    s.weapon.streak = 0
+    s.weapon.rest = 0.0
+    s.weapon.flash_t = 0.0
+    s.weapon.hit_t = 0.0
+    s.weapon.kill_t = 0.0
+    s.weapon.trigger_was = false
+    s.weapon.queued = false
+    s.weapon.hit_zone = ZONE_BODY
+}
+
+pub fn start_pve(mut s: State) {
+    s.mode = MODE_PVE
+    s.targets.clear()
+    s.tracers.clear()
+    s.sparks.clear()
+    s.kills = 0
+    s.deaths = 0
+    s.score = 0
+    s.events = 0
+    s.time = 0.0
+    s.cam.recoil_pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    s.player.hp = FIGHTER_HP
+    s.player.pos = v3(0.0, 0.0, 18.0)
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.speed = 0.0
+    s.player.walk_phase = 0.0
+    s.player.crouched = false
+    s.player.crouch_t = 0.0
+    s.player.crouch_was = false
+    s.player.jump_spent = false
+    s.player.body_yaw = s.cam.yaw
+    s.player.stun_t = 0.0
+    s.player.hurt_t = 0.0
+    s.player.dead_t = 0.0
+    s.player.invuln_t = 0.0
+    s.climb = climb_idle()
+    reset_weapon(mut s)
+    let points = pve_spawn_points()
+    let bots: Vec<Bot> = []
+    for i in 0..BOT_COUNT {
+        let kind = i.to_u32()
+        bots.push(make_bot(kind, kind, points[i], kind))
+    }
+    s.bots = bots
+}
+
+pub fn respawn_player(mut s: State) {
+    s.player.pos = v3(0.0, 0.0, 18.0)
+    s.player.hp = FIGHTER_HP
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.speed = 0.0
+    s.player.walk_phase = 0.0
+    s.player.crouched = false
+    s.player.crouch_t = 0.0
+    s.player.crouch_was = false
+    s.player.jump_spent = false
+    s.player.body_yaw = s.cam.yaw
+    s.player.stun_t = 0.0
+    s.player.hurt_t = 0.0
+    s.player.dead_t = 0.0
+    s.player.invuln_t = PLAYER_INVULN
+    s.climb = climb_idle()
+    s.cam.recoil_pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    reset_weapon(mut s)
+}
+
+pub fn step_pve(mut s: State, input: Input) {
+    let frame = input
+    frame.dt = clampf(input.dt, 0.0, 0.05)
+    s.events = 0
+    s.time += frame.dt
+    if s.player.dead_t > 0.0 {
+        s.player.dead_t = std.f32.max(s.player.dead_t - frame.dt, 0.0)
+        if s.player.dead_t <= 0.0 { respawn_player(mut s) }
+    } else {
+        update_look(mut s, frame)
+        update_player(mut s, frame)
+        update_camera(mut s, frame)
+        update_weapon(mut s, frame)
+        update_effects(mut s, frame.dt)
+        s.player.hurt_t = std.f32.max(s.player.hurt_t - frame.dt, 0.0)
+        s.player.stun_t = std.f32.max(s.player.stun_t - frame.dt, 0.0)
+        s.player.invuln_t = std.f32.max(s.player.invuln_t - frame.dt, 0.0)
+    }
+    update_bots(mut s, frame.dt)
+}
+
+pub fn hurt_player(mut s: State, zone: u32) {
+    if s.player.invuln_t > 0.0 || s.player.dead_t > 0.0 { return }
+    let dmg = zone_damage(zone)
+    s.player.hp -= dmg
+    s.events |= EV_HURT
+    s.player.hurt_t = 0.4
+    if s.player.hp <= 0 {
+        s.player.hp = 0
+        s.player.dead_t = PLAYER_RESPAWN
+        s.deaths += 1
+        s.player.stun_t = 0.0
+        s.climb = climb_idle()
+    } else {
+        if s.player.stun_t <= 0.0 {
+            let r1 = rand01(mut s.seed)
+            s.cam.yaw += (r1 * 2.0 - 1.0) * 0.38
+            let r2 = rand01(mut s.seed)
+            s.cam.pitch = clampf(s.cam.pitch + (r2 * 2.0 - 1.0) * 0.22 + 0.04, -1.2, 1.2)
+            s.player.stun_t = PLAYER_STUN
+        } else {
+            s.player.stun_t = std.f32.max(s.player.stun_t, PLAYER_STUN * 0.5)
+        }
+    }
+}
+
+pub fn hurt_bot(mut s: State, idx: u64, zone: u32) {
+    if idx >= s.bots.len() { return }
+    let b = s.bots[idx]
+    if !b.alive { return }
+    let dmg = zone_damage(zone)
+    b.flash_t = 0.12
+    s.events |= EV_HIT
+    s.weapon.hit_t = 0.12
+    s.weapon.hit_zone = zone
+    if b.hp <= dmg {
+        b.hp = 0
+        b.alive = false
+        b.down_t = 0.6
+        b.respawn_t = BOT_RESPAWN
+        s.kills += 1
+        if zone == ZONE_HEAD { s.score += 150 } else { s.score += 100 }
+        s.events |= EV_KILL
+        s.weapon.kill_t = 0.3
+    } else {
+        b.hp -= dmg
+        b.stun_t = BOT_STUN
+        b.fire_pause = std.f32.max(b.fire_pause, 0.35)
+        b.burst_left = 0
+    }
+    s.bots[idx] = b
+}

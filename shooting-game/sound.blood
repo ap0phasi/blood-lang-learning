@@ -1,7 +1,7 @@
 namespace shooter
 
 // Synthesised effects, one per event bit: 0 shot, 1 hit, 2 kill, 3 reload,
-// 4 empty, 5 pistol, 6 shotgun, 7 weapon switch.
+// 4 empty, 5 pistol, 6 shotgun, 7 weapon switch, 8 player hurt, 9 bot shot.
 
 priv const MAX_RATE: u32 = 384_000
 priv const FADE: f32 = 0.005 // seconds faded out at the end of a sound
@@ -16,6 +16,8 @@ priv fn seconds_of(kind: u32) -> f32 {
         5 => 0.11
         6 => 0.88
         7 => 0.18
+        8 => 0.22
+        9 => 0.14
         _ => 0.0
     }
 }
@@ -70,6 +72,20 @@ priv fn swap_sound(t: f32, noise: f32) -> f32 {
     0.7 * clack(t, noise, 720.0) + 0.55 * clack(t - 0.07, noise, 1100.0)
 }
 
+/// Player hurt: a short low thud with a dull noisy knock.
+priv fn hurt(t: f32, noise: f32, smooth: f32) -> f32 {
+    let thud = tone(78.0 - 110.0 * t, t) * decay(t, 16.0)
+    let knock = (0.3 * smooth + 0.18 * noise) * decay(t, 36.0)
+    0.55 * thud + 0.4 * knock
+}
+
+/// Bot shot: a muted rifle-like crack, quieter than the player's rifle.
+priv fn bot_shot(t: f32, noise: f32, smooth: f32) -> f32 {
+    let crack = (0.42 * smooth + 0.18 * noise) * decay(t, 38.0)
+    let thump = tone(96.0 - 150.0 * t, t) * decay(t, 22.0)
+    0.3 * crack + 0.2 * thump
+}
+
 priv fn sample(kind: u32, t: f32, noise: f32, smooth: f32) -> f32 {
     match kind {
         0 => shot(t, noise, smooth)
@@ -80,6 +96,8 @@ priv fn sample(kind: u32, t: f32, noise: f32, smooth: f32) -> f32 {
         5 => pistol(t, noise, smooth)
         6 => shotgun(t, noise, smooth)
         7 => swap_sound(t, noise)
+        8 => hurt(t, noise, smooth)
+        9 => bot_shot(t, noise, smooth)
         _ => 0.0
     }
 }

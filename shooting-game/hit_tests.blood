@@ -1,0 +1,91 @@
+namespace shooter
+
+priv fn hit_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+test "zone damage matches the damage model" {
+    assert zone_damage(ZONE_HEAD) == DMG_HEAD
+    assert zone_damage(ZONE_BODY) == DMG_BODY
+    assert zone_damage(ZONE_LIMB) == DMG_LIMB
+    assert DMG_HEAD == 12
+    assert DMG_BODY == 3
+    assert DMG_LIMB == 2
+    assert FIGHTER_HP == 12
+}
+
+test "bot straight rays hit head, body and limbs" {
+    let b = make_bot(0, RIFLE, v3(0.0, 0.0, 0.0), 0)
+    let dir = v3(0.0, 0.0, -1.0)
+    let head = ray_bot(b, v3(0.0, 1.68, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert head.zone == ZONE_HEAD
+    assert hit_near(head.t, 5.0 - 0.20)
+    let body = ray_bot(b, v3(0.0, 1.20, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert body.zone == ZONE_BODY
+    assert hit_near(body.t, 5.0 - 0.16)
+    let arm = ray_bot(b, v3(0.30, 1.20, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert arm.zone == ZONE_LIMB
+    let leg = ray_bot(b, v3(0.10, 0.50, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert leg.zone == ZONE_LIMB
+    // Along the gap between the legs there is no hit.
+    assert ray_bot(b, v3(0.0, 0.50, 5.0), dir, 100.0).is_none()
+    // Out of range and dead bots are not hit.
+    assert ray_bot(b, v3(0.0, 1.20, 5.0), dir, 1.0).is_none()
+    let dead = b
+    dead.alive = false
+    assert ray_bot(dead, v3(0.0, 1.20, 5.0), dir, 100.0).is_none()
+}
+
+test "player straight rays hit head, body and limbs" {
+    let s = new_state()
+    s.player.pos = v3(0.0, 0.0, 0.0)
+    s.player.crouch_t = 0.0
+    let dir = v3(0.0, 0.0, -1.0)
+    let head = ray_player(s, v3(0.0, 1.68, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert head.zone == ZONE_HEAD
+    let body = ray_player(s, v3(0.0, 1.20, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert body.zone == ZONE_BODY
+    let arm = ray_player(s, v3(-0.30, 1.20, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert arm.zone == ZONE_LIMB
+    let leg = ray_player(s, v3(-0.10, 0.50, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert leg.zone == ZONE_LIMB
+    assert ray_player(s, v3(0.0, 1.20, 5.0), dir, 1.0).is_none()
+}
+
+test "crouch lowers the head and upper body but not the legs" {
+    let s = new_state()
+    s.player.pos = v3(0.0, 0.0, 0.0)
+    let dir = v3(0.0, 0.0, -1.0)
+    // Standing: chest height is body, head height is head.
+    let standing = ray_player(s, v3(0.0, 1.18, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert standing.zone == ZONE_BODY
+    let high = ray_player(s, v3(0.0, 1.68, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert high.zone == ZONE_HEAD
+    // Crouched: the head sphere drops 0.5 m, so 1.18 is now a head hit and
+    // 1.68 passes over the fighter.
+    s.player.crouch_t = 1.0
+    let lowered = ray_player(s, v3(0.0, 1.18, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert lowered.zone == ZONE_HEAD
+    assert ray_player(s, v3(0.0, 1.68, 5.0), dir, 100.0).is_none()
+    // Legs stay on the floor (below the lowered body).
+    let legs = ray_player(s, v3(0.10, 0.30, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert legs.zone == ZONE_LIMB
+}
+
+test "nearest hit wins where the body and head overlap" {
+    let b = make_bot(0, RIFLE, v3(0.0, 0.0, 0.0), 0)
+    let dir = v3(0.0, 0.0, -1.0)
+    // y = 1.485 is inside both the body box and the bottom of the head sphere;
+    // the body's front face is nearer.
+    let near = ray_bot(b, v3(0.0, 1.485, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert near.zone == ZONE_BODY
+    // Just above the body top only the head remains.
+    let head = ray_bot(b, v3(0.0, 1.495, 5.0), dir, 100.0) ?? BodyHit { t: -1.0, zone: 99 }
+    assert head.zone == ZONE_HEAD
+}
+
+test "ray_fighter_body includes the feet height offset" {
+    let dir = v3(0.0, 0.0, -1.0)
+    let hit = ray_fighter_body(v3(10.0, 3.0, 20.0), 0.0, v3(10.0, 4.68, 25.0), dir, 100.0)
+        ?? BodyHit { t: -1.0, zone: 99 }
+    assert hit.zone == ZONE_HEAD
+    assert hit_near(hit.t, 5.0 - 0.20)
+}

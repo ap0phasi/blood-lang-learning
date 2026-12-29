@@ -1,0 +1,409 @@
+namespace shooter
+
+priv fn pve_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn pve_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn fresh_pve() -> State {
+    let s = new_state()
+    start_pve(mut s)
+    s
+}
+
+// Packed state for inspecting a hot handle from a test:
+// bits 0..1 mode, 2..4 bot count, 8..10 weapon kinds, 16 targets empty, 17..21 hp.
+priv fn handle_info(h: u64) -> u64 {
+    let info = std.hot.try_with_box(h) { s: State => {
+        let kinds: u64 = 0
+        for b in s.bots {
+            kinds = kinds | (1u64 << b.kind.to_u64())
+        }
+        let count: u64 = s.bots.len() & 7
+        let no_targets: u64 = if s.targets.is_empty() { 1 } else { 0 }
+        let hp: u64 = s.player.hp.to_u64() & 31
+        let mode: u64 = s.mode.to_u64() & 3
+        mode | (count << 2) | (kinds << 8) | (no_targets << 16) | (hp << 17)
+    } }
+    info ?? 0xFFFF_FFFF_FFFF_FFFF
+}
+
+test "g_new_mode starts PvE, g_new and unknown modes stay range, g_free releases" {
+    let h = g_new_mode(MODE_PVE)
+    assert h != 0
+    let pve = handle_info(h)
+    assert (pve & 3) == MODE_PVE.to_u64()
+    assert ((pve >> 2) & 7) == BOT_COUNT
+    assert ((pve >> 8) & 7) == 7 // all three kinds: RIFLE, PISTOL, SHOTGUN
+    assert ((pve >> 16) & 1) == 1
+    assert ((pve >> 17) & 31) == FIGHTER_HP.to_u64()
+    g_free(h)
+    assert g_events(h) == 0
+
+    let r = g_new()
+    assert r != 0
+    let range = handle_info(r)
+    assert (range & 3) == MODE_RANGE.to_u64()
+    assert ((range >> 2) & 7) == 0
+    assert ((range >> 16) & 1) == 0
+    assert ((range >> 17) & 31) == FIGHTER_HP.to_u64()
+    g_free(r)
+
+    let other = g_new_mode(99)
+    assert other != 0
+    assert (handle_info(other) & 3) == MODE_RANGE.to_u64()
+    g_free(other)
+}
+
+test "start_pve sets up three bots at the first spawn points" {
+    let s = fresh_pve()
+    assert s.mode == MODE_PVE
+    assert s.targets.is_empty()
+    assert s.player.hp == FIGHTER_HP
+    assert pve_near(s.player.pos.x, 0.0) && pve_near(s.player.pos.z, 18.0)
+    assert s.kills == 0 && s.deaths == 0 && s.score == 0
+    assert s.player.stun_t == 0.0
+    assert s.player.hurt_t == 0.0
+    assert s.player.dead_t == 0.0
+    assert s.player.invuln_t == 0.0
+    let points = pve_spawn_points()
+    assert points.len() == 5
+    assert pve_near(points[0].x, 0.0) && pve_near(points[0].z, -15.0)
+    assert pve_near(points[1].x, -15.0) && pve_near(points[1].z, -10.0)
+    assert pve_near(points[2].x, 15.0) && pve_near(points[2].z, -12.0)
+    assert pve_near(points[3].x, -18.0) && pve_near(points[3].z, 5.0)
+    assert pve_near(points[4].x, 5.0) && pve_near(points[4].z, -25.0)
+    assert s.bots.len() == BOT_COUNT
+    assert s.bots[0].kind == RIFLE
+    assert s.bots[1].kind == PISTOL
+    assert s.bots[2].kind == SHOTGUN
+    for i in 0..s.bots.len() {
+        let b = s.bots[i]
+        assert b.id == i.to_u32()
+        assert b.kind == i.to_u32()
+        assert b.spawn_at == i.to_u32()
+        assert b.alive
+        assert b.hp == FIGHTER_HP
+        assert b.ammo == spec_of(b.kind).mag
+        assert b.stun_t == 0.0
+        assert b.flash_t == 0.0
+        assert b.down_t == 0.0
+        assert b.respawn_t == 0.0
+        assert b.cooldown == 0.0
+        assert b.reload_left == 0.0
+        assert b.strafe == 1.0 || b.strafe == -1.0
+        assert pve_near(b.pos.x, points[i].x)
+        assert pve_near(b.pos.z, points[i].z)
+    }
+}
+
+test "four body hits kill a bot exactly" {
+    let s = fresh_pve()
+    for _ in 0..3 { hurt_bot(mut s, 0, ZONE_BODY) }
+    assert s.bots[0].hp == 3
+    assert s.bots[0].alive
+    assert s.kills == 0
+    hurt_bot(mut s, 0, ZONE_BODY)
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 100
+    assert s.bots[0].down_t > 0.0
+    assert s.bots[0].respawn_t == BOT_RESPAWN
+    assert (s.events & EV_KILL) != 0
+    assert s.weapon.kill_t > 0.0
+}
+
+test "one head hit kills a bot for 150 points" {
+    let s = fresh_pve()
+    hurt_bot(mut s, 0, ZONE_HEAD)
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 150
+    assert s.weapon.hit_zone == ZONE_HEAD
+    assert (s.events & EV_HIT) != 0
+    assert (s.events & EV_KILL) != 0
+}
+
+test "six limb hits kill a bot exactly" {
+    let s = fresh_pve()
+    for _ in 0..5 { hurt_bot(mut s, 0, ZONE_LIMB) }
+    assert s.bots[0].hp == 2
+    assert s.bots[0].alive
+    hurt_bot(mut s, 0, ZONE_LIMB)
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 100
+}
+
+test "two body shots plus three limb shots kill a bot" {
+    let s = fresh_pve()
+    hurt_bot(mut s, 0, ZONE_BODY)
+    hurt_bot(mut s, 0, ZONE_BODY)
+    hurt_bot(mut s, 0, ZONE_LIMB)
+    hurt_bot(mut s, 0, ZONE_LIMB)
+    assert s.bots[0].hp == 2
+    assert s.bots[0].alive
+    hurt_bot(mut s, 0, ZONE_LIMB)
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+}
+
+test "two body shots plus one head shot kill a bot" {
+    let s = fresh_pve()
+    hurt_bot(mut s, 0, ZONE_BODY)
+    hurt_bot(mut s, 0, ZONE_BODY)
+    assert s.bots[0].hp == 6
+    assert s.bots[0].alive
+    hurt_bot(mut s, 0, ZONE_HEAD)
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 150
+}
+
+test "player dies to four body shots and respawns after PLAYER_RESPAWN" {
+    let s = fresh_pve()
+    for _ in 0..3 { hurt_player(mut s, ZONE_BODY) }
+    assert s.player.hp == 3
+    assert s.player.dead_t == 0.0
+    assert s.deaths == 0
+    hurt_player(mut s, ZONE_BODY)
+    assert s.player.hp == 0
+    assert s.player.dead_t == PLAYER_RESPAWN
+    assert s.deaths == 1
+    assert s.player.stun_t == 0.0
+    assert s.climb.mode == CLIMB_NONE
+    // Damage while dead is ignored.
+    hurt_player(mut s, ZONE_HEAD)
+    assert s.deaths == 1
+    assert s.player.dead_t == PLAYER_RESPAWN
+    // Stepping past PLAYER_RESPAWN respawns the player at the start.
+    let input = pve_input()
+    for _ in 0..130 {
+        if s.player.dead_t > 0.0 { step(mut s, input) }
+    }
+    assert s.player.dead_t <= 0.0
+    assert s.player.hp == FIGHTER_HP
+    assert s.player.invuln_t == PLAYER_INVULN
+    assert pve_near(s.player.pos.x, 0.0) && pve_near(s.player.pos.z, 18.0)
+    assert s.player.vel.x == 0.0 && s.player.vel.z == 0.0
+    assert s.player.vel_y == 0.0
+    assert !s.player.crouched
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+    assert s.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag
+    assert s.weapon.reload_left <= 0.0
+    assert s.deaths == 1
+}
+
+test "player head, limb and mixed damage match the bots" {
+    let head = fresh_pve()
+    hurt_player(mut head, ZONE_HEAD)
+    assert head.player.hp == 0
+    assert head.player.dead_t > 0.0
+    assert head.deaths == 1
+
+    let limb = fresh_pve()
+    for _ in 0..5 { hurt_player(mut limb, ZONE_LIMB) }
+    assert limb.player.hp == 2
+    assert limb.player.dead_t == 0.0
+    hurt_player(mut limb, ZONE_LIMB)
+    assert limb.player.hp == 0
+    assert limb.deaths == 1
+
+    let mixed1 = fresh_pve()
+    hurt_player(mut mixed1, ZONE_BODY)
+    hurt_player(mut mixed1, ZONE_BODY)
+    hurt_player(mut mixed1, ZONE_LIMB)
+    hurt_player(mut mixed1, ZONE_LIMB)
+    assert mixed1.player.hp == 2
+    assert mixed1.player.dead_t == 0.0
+    hurt_player(mut mixed1, ZONE_LIMB)
+    assert mixed1.player.hp == 0
+    assert mixed1.deaths == 1
+
+    let mixed2 = fresh_pve()
+    hurt_player(mut mixed2, ZONE_BODY)
+    hurt_player(mut mixed2, ZONE_BODY)
+    hurt_player(mut mixed2, ZONE_HEAD)
+    assert mixed2.player.hp == 0
+    assert mixed2.deaths == 1
+}
+
+test "player aim is thrown once per burst and not while invulnerable" {
+    let s = fresh_pve()
+    let yaw0 = s.cam.yaw
+    let pitch0 = s.cam.pitch
+    hurt_player(mut s, ZONE_BODY)
+    assert s.cam.yaw != yaw0
+    assert s.cam.pitch != pitch0
+    assert s.player.stun_t == PLAYER_STUN
+    assert s.player.hurt_t == 0.4
+    assert (s.events & EV_HURT) != 0
+    let yaw1 = s.cam.yaw
+    let pitch1 = s.cam.pitch
+    // Already stunned: damage still applies, but the aim throw happens once.
+    hurt_player(mut s, ZONE_BODY)
+    assert s.player.hp == 6
+    assert s.cam.yaw == yaw1
+    assert s.cam.pitch == pitch1
+    assert s.player.stun_t == std.f32.max(PLAYER_STUN, PLAYER_STUN * 0.5)
+    // Invulnerable: the whole hit is ignored.
+    s.player.invuln_t = 1.0
+    let hp = s.player.hp
+    let yaw2 = s.cam.yaw
+    let pitch2 = s.cam.pitch
+    hurt_player(mut s, ZONE_HEAD)
+    assert s.player.hp == hp
+    assert s.cam.yaw == yaw2
+    assert s.cam.pitch == pitch2
+    assert s.deaths == 0
+}
+
+test "player can still fire while stunned" {
+    let s = fresh_pve()
+    hurt_player(mut s, ZONE_BODY)
+    assert s.player.stun_t > 0.0
+    let before = s.weapon.ammo[RIFLE]
+    let input = pve_input()
+    input.fire = true
+    step_pve(mut s, input)
+    assert s.weapon.ammo[RIFLE] == before - 1
+    assert (s.events & EV_SHOT) != 0
+}
+
+test "stun scales the movement wish to 25 percent" {
+    let normal = fresh_pve()
+    let stunned = fresh_pve()
+    stunned.player.stun_t = 1.0
+    let input = pve_input()
+    input.move_z = 1.0
+    update_player(mut normal, input)
+    update_player(mut stunned, input)
+    let normal_speed = length(normal.player.vel)
+    let stunned_speed = length(stunned.player.vel)
+    assert normal_speed > 0.0
+    assert std.f32.abs(stunned_speed / normal_speed - 0.25) < 0.01
+}
+
+test "a nonlethal bot hit sets stun, flash and interrupts its burst" {
+    let s = fresh_pve()
+    s.bots[0].burst_left = 2
+    hurt_bot(mut s, 0, ZONE_BODY)
+    assert s.bots[0].alive
+    assert s.bots[0].hp == FIGHTER_HP - DMG_BODY
+    assert s.bots[0].stun_t == BOT_STUN
+    assert s.bots[0].flash_t == 0.12
+    assert s.bots[0].fire_pause >= 0.35
+    assert s.bots[0].burst_left == 0
+    assert s.weapon.hit_t == 0.12
+    assert s.weapon.hit_zone == ZONE_BODY
+    assert (s.events & EV_HIT) != 0
+    assert (s.events & EV_KILL) == 0
+    // Out-of-range indices are ignored.
+    hurt_bot(mut s, 99, ZONE_HEAD)
+    assert s.kills == 0
+}
+
+test "a dead bot falls, waits and respawns at the farthest free spawn" {
+    let s = fresh_pve()
+    hurt_bot(mut s, 0, ZONE_HEAD)
+    assert !s.bots[0].alive
+    assert s.bots[0].down_t == 0.6
+    assert s.bots[0].respawn_t == BOT_RESPAWN
+    let input = pve_input()
+    // After the 0.6 s fall the bot is hidden but still waiting to respawn.
+    for _ in 0..40 { step_pve(mut s, input) }
+    assert !s.bots[0].alive
+    assert s.bots[0].down_t <= 0.0
+    assert s.bots[0].respawn_t > 0.0
+    // Past 3 s it respawns at spawn point 4 (farthest free from the start).
+    // Stop on the respawn frame so the assertions inspect the fresh bot before
+    // its AI starts moving and firing.
+    for _ in 0..160 {
+        step_pve(mut s, input)
+        if s.bots[0].alive { break }
+    }
+    assert s.bots[0].alive
+    assert s.bots[0].hp == FIGHTER_HP
+    assert s.bots[0].ammo == spec_of(s.bots[0].kind).mag
+    assert s.bots[0].stun_t == 0.0
+    assert s.bots[0].flash_t == 0.0
+    assert s.bots[0].down_t <= 0.0
+    assert s.bots[0].respawn_t <= 0.0
+    assert s.bots[0].spawn_at == 4
+    let points = pve_spawn_points()
+    assert pve_near(s.bots[0].pos.x, points[4].x)
+    assert pve_near(s.bots[0].pos.z, points[4].z)
+    assert s.kills == 1
+}
+
+test "farthest_spawn picks the farthest free point" {
+    let s = new_state()
+    // Player starts at (0, 0, 18): point 4 (5, 0, -25) is farthest.
+    assert farthest_spawn(s) == 4
+    // From (0, 0, -25), point 3 (-18, 0, 5) is farthest.
+    s.player.pos = v3(0.0, 0.0, -25.0)
+    assert farthest_spawn(s) == 3
+    // Occupied spawn points are skipped.
+    let p = fresh_pve()
+    assert farthest_spawn(p) == 4
+    p.bots[0].spawn_at = 4
+    // Free points are 0 and 3; point 0 is farther from the player start.
+    assert farthest_spawn(p) == 0
+}
+
+test "step dispatches PvE mode and leaves range on the range chain" {
+    let s = fresh_pve()
+    hurt_player(mut s, ZONE_HEAD)
+    assert s.player.dead_t == PLAYER_RESPAWN
+    let input = pve_input()
+    input.fire = true
+    let before_ammo = s.weapon.ammo[RIFLE]
+    step(mut s, input)
+    assert s.player.dead_t < PLAYER_RESPAWN
+    assert s.weapon.ammo[RIFLE] == before_ammo
+    assert (s.events & EV_SHOT) == 0
+
+    let r = new_state()
+    r.player.dead_t = 1.0
+    let walking = pve_input()
+    walking.move_z = 1.0
+    step(mut r, walking)
+    assert r.player.dead_t == 1.0
+    assert r.time > 0.0
+}
+
+test "step_pve runs 600 frames without trapping" {
+    let s = fresh_pve()
+    let input = pve_input()
+    input.move_z = 1.0
+    input.fire = true
+    for _ in 0..600 { step_pve(mut s, input) }
+    assert std.f32.is_finite(s.player.pos.x)
+    assert std.f32.is_finite(s.player.pos.y)
+    assert std.f32.is_finite(s.player.pos.z)
+    assert s.bots.len() == BOT_COUNT
+    assert s.time > 9.0
+}

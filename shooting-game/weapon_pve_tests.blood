@@ -1,0 +1,174 @@
+namespace shooter
+
+// Player shooting integration with PvE bots (stage 3).
+
+priv fn wp_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+/// A PvE state with an open arena and one bot 4 m straight ahead of the player.
+priv fn wp_state() -> State {
+    let s = new_state()
+    start_pve(mut s)
+    s.solids.clear()
+    s.targets.clear()
+    s.bots.clear()
+    s.bots.push(make_bot(0, RIFLE, v3(0.0, 0.0, 14.0), 0))
+    // Hold the bot still and silent: these tests cover the player's shot path,
+    // not the bot AI, and the aim settle loop below would otherwise let it move.
+    s.bots[0].stun_t = 30.0
+    // Let the aim transition finish before solving the exact aim angles.
+    let input = wp_input()
+    input.aim = true
+    for _ in 0..30 { step_pve(mut s, input) }
+    s
+}
+
+/// Solves cam.yaw/cam.pitch so the real over-the-shoulder camera looks at the
+/// world point `target`. The camera orbits the player, so iterate to converge.
+priv fn wp_aim_at(mut s: State, target: V3) {
+    let input = wp_input()
+    input.aim = true
+    s.cam.recoil_pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    for _ in 0..16 {
+        let d = sub(target, s.cam.pos)
+        let flat = std.f32.hypot(d.x, d.z)
+        s.cam.yaw = std.f32.atan2(d.x, 0.0 - d.z)
+        s.cam.pitch = clampf(std.f32.atan2(d.y, flat), -1.2, 1.2)
+        update_camera(mut s, input)
+    }
+}
+
+/// Aims at `target` and fires one clean rifle shot through the real frame path.
+priv fn wp_fire_at(mut s: State, target: V3) {
+    wp_aim_at(mut s, target)
+    s.weapon.cooldown = 0.0
+    s.weapon.trigger_was = false
+    s.weapon.bloom = 0.0
+    s.weapon.spread = 0.0
+    s.tracers.clear()
+    let input = wp_input()
+    input.aim = true
+    input.fire = true
+    step_pve(mut s, input)
+}
+
+test "a pve shot on a bot body damages, stuns and flashes it" {
+    let s = wp_state()
+    wp_fire_at(mut s, v3(0.0, 1.22, 14.0))
+    assert s.bots[0].alive
+    assert s.bots[0].hp == FIGHTER_HP - DMG_BODY
+    assert s.bots[0].hp == 9
+    assert s.bots[0].stun_t > 0.0
+    assert s.bots[0].flash_t > 0.0
+    assert (s.events & EV_HIT) != 0
+    assert (s.events & EV_KILL) == 0
+    assert s.weapon.hit_t > 0.0
+    assert s.weapon.hit_zone == ZONE_BODY
+    assert s.kills == 0
+    assert s.score == 0
+}
+
+test "four pve body shots kill a bot" {
+    let s = wp_state()
+    let expected_hp = FIGHTER_HP
+    for _ in 0..4 {
+        wp_fire_at(mut s, v3(0.0, 1.22, 14.0))
+        expected_hp -= DMG_BODY
+        assert s.bots[0].hp == expected_hp
+    }
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 100
+    assert (s.events & EV_KILL) != 0
+    assert s.bots[0].down_t > 0.0
+    assert s.bots[0].respawn_t > 0.0
+}
+
+test "one pve head shot kills a bot for 150 points" {
+    let s = wp_state()
+    wp_fire_at(mut s, v3(0.0, 1.68, 14.0))
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 150
+    assert (s.events & EV_HIT) != 0
+    assert (s.events & EV_KILL) != 0
+    assert s.weapon.hit_zone == ZONE_HEAD
+    assert s.bots[0].down_t > 0.0
+    assert s.bots[0].respawn_t > 0.0
+}
+
+test "six pve limb shots kill a bot" {
+    let s = wp_state()
+    let expected_hp = FIGHTER_HP
+    for _ in 0..6 {
+        // Right arm centre.
+        wp_fire_at(mut s, v3(0.315, 1.20, 14.0))
+        expected_hp -= DMG_LIMB
+        assert s.bots[0].hp == expected_hp
+        assert s.weapon.hit_zone == ZONE_LIMB
+    }
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 100
+    assert (s.events & EV_KILL) != 0
+}
+
+test "two pve body shots plus three limb shots kill a bot" {
+    let s = wp_state()
+    wp_fire_at(mut s, v3(0.0, 1.22, 14.0))
+    wp_fire_at(mut s, v3(0.0, 1.22, 14.0))
+    wp_fire_at(mut s, v3(0.315, 1.20, 14.0))
+    wp_fire_at(mut s, v3(0.315, 1.20, 14.0))
+    assert s.bots[0].hp == 2
+    assert s.bots[0].alive
+    assert s.kills == 0
+    wp_fire_at(mut s, v3(0.315, 1.20, 14.0))
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 100
+    assert (s.events & EV_KILL) != 0
+}
+
+test "pve shots at a dead bot pass through it" {
+    let s = wp_state()
+    wp_fire_at(mut s, v3(0.0, 1.68, 14.0))
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 150
+    s.weapon.hit_t = 0.0
+    // The same body line now ignores the corpse and lands on the floor past it.
+    wp_fire_at(mut s, v3(0.0, 1.22, 14.0))
+    assert s.bots[0].hp == 0
+    assert !s.bots[0].alive
+    assert s.kills == 1
+    assert s.score == 150
+    assert (s.events & EV_SHOT) != 0
+    assert (s.events & EV_HIT) == 0
+    assert (s.events & EV_KILL) == 0
+    assert s.weapon.hit_t == 0.0
+    assert s.tracers.len() == 1
+    // Bot is at z = 14 with its back face at 13.84; the impact is beyond it.
+    assert s.tracers[0].b.z < 13.84
+}

@@ -111,6 +111,11 @@ pub fn new_state() -> State {
         crouch_t: 0.0,
         crouch_was: false,
         jump_spent: false,
+        hp: FIGHTER_HP,
+        stun_t: 0.0,
+        hurt_t: 0.0,
+        dead_t: 0.0,
+        invuln_t: 0.0,
     }
     let cam = Camera {
         yaw: 0.0,
@@ -143,6 +148,7 @@ pub fn new_state() -> State {
         kill_t: 0.0,
         trigger_was: false,
         queued: false,
+        hit_zone: ZONE_BODY,
     }
     State {
         player,
@@ -158,6 +164,10 @@ pub fn new_state() -> State {
         events: 0,
         time: 0.0,
         seed: 0x2545_F491_4F6C_DD1D,
+        mode: MODE_RANGE,
+        bots: [],
+        kills: 0,
+        deaths: 0,
     }
 }
 

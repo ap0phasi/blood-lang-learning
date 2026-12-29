@@ -1,0 +1,439 @@
+namespace shooter
+
+// Bot simulation: timers, death/respawn, aim, movement, avoidance and firing.
+
+priv const BOT_APPROACH_SPEED: f32 = 2.4
+priv const BOT_STRAFE_SPEED: f32 = 2.0
+priv const BOT_ACCEL: f32 = 10.0
+priv const BOT_TURN_RATE: f32 = 10.0
+priv const BOT_RADIUS: f32 = 0.35
+priv const BOT_HEIGHT: f32 = 1.8
+priv const BOT_EYE_Y: f32 = 1.4
+priv const BOT_TARGET_Y: f32 = 1.2
+priv const BOT_MIN_DIST: f32 = 0.8
+priv const BOT_PROBE_DIST: f32 = 1.0
+priv const BOT_PROBE_Y: f32 = 0.9
+priv const BOT_STRIDE: f32 = 4.0
+priv const TRACER_CAP: u64 = 120
+priv const BOT_SPARK_CAP: u64 = 200
+priv const BOT_SPARKS: u32 = 2
+
+/// Half-angle of the random cone each bot shot is scattered within.
+pub fn bot_spread(kind: u32) -> f32 {
+    if kind == PISTOL {
+        0.045
+    } else if kind == SHOTGUN {
+        0.080
+    } else {
+        0.050
+    }
+}
+
+/// Distance the bot tries to keep from the player with its weapon.
+priv fn preferred_range(kind: u32) -> f32 {
+    if kind == PISTOL {
+        8.0
+    } else if kind == SHOTGUN {
+        5.5
+    } else {
+        12.0
+    }
+}
+
+/// Longest distance at which the bot will open fire.
+priv fn max_fire_range(kind: u32) -> f32 {
+    if kind == PISTOL {
+        13.0
+    } else if kind == SHOTGUN {
+        8.5
+    } else {
+        18.0
+    }
+}
+
+/// True when no solid blocks the straight line from `from` to `to`.
+pub fn line_clear(solids: Vec<Solid>, from: V3, to: V3) -> bool {
+    let delta = sub(to, from)
+    let dist = length(delta)
+    if dist < 0.000001 { return true }
+    let dir = scale(delta, 1.0 / dist)
+    for b in solids {
+        if ray_box(from, dir, b.min, b.max) is .Some(t) {
+            if t < dist - 0.01 { return false }
+        }
+    }
+    true
+}
+
+/// Wraps an angle into [-PI, PI).
+priv fn wrap_bot_angle(a: f32) -> f32 {
+    std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI
+}
+
+/// Smoothly turns `cur` toward `target` the short way round.
+priv fn turn_bot(cur: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    wrap_bot_angle(approach(cur, cur + wrap_bot_angle(target - cur), rate, dt))
+}
+
+/// Rotates a horizontal direction around +Y by `angle` radians.
+priv fn rotate_y(dir: V3, angle: f32) -> V3 {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    v3(dir.x * c - dir.z * s, 0.0, dir.x * s + dir.z * c)
+}
+
+/// Half-width along one axis of the body circle's overlap with a box, given
+/// its offset on the other axis; 0 when they cannot touch.
+priv fn bot_reach(c: f32, lo: f32, hi: f32) -> f32 {
+    let d = c - clampf(c, lo, hi)
+    let sq = BOT_RADIUS * BOT_RADIUS - d * d
+    if sq > 0.0 { std.f32.sqrt(sq) } else { 0.0 }
+}
+
+priv fn bot_blocks_height(solid: Solid, y: f32, height: f32) -> bool {
+    y < solid.max.y - 0.01 && y + height > solid.min.y
+}
+
+/// New X after moving by `dx`, stopped at any solid in the way.
+priv fn bot_slide_x(solids: Vec<Solid>, p: V3, dx: f32, height: f32) -> f32 {
+    let x = p.x + dx
+    for b in solids {
+        if !bot_blocks_height(b, p.y, height) { continue }
+        let r = bot_reach(p.z, b.min.z, b.max.z)
+        if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
+            if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
+            if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+        }
+    }
+    clampf(x, BOT_RADIUS - ARENA, ARENA - BOT_RADIUS)
+}
+
+/// New Z after moving by `dz`, stopped at any solid in the way.
+priv fn bot_slide_z(solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
+    let z = p.z + dz
+    for b in solids {
+        if !bot_blocks_height(b, p.y, height) { continue }
+        let r = bot_reach(p.x, b.min.x, b.max.x)
+        if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
+            if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
+            if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
+        }
+    }
+    clampf(z, BOT_RADIUS - ARENA, ARENA - BOT_RADIUS)
+}
+
+/// Probes 1 m ahead along the unit `dir` against solids expanded by the body
+/// radius; false when something would be hit inside that reach.
+priv fn probe_clear(solids: Vec<Solid>, pos: V3, dir: V3) -> bool {
+    let origin = add(pos, v3(0.0, BOT_PROBE_Y, 0.0))
+    let pad = v3(BOT_RADIUS, BOT_RADIUS, BOT_RADIUS)
+    let reach = BOT_PROBE_DIST - 0.01
+    for b in solids {
+        if ray_box(origin, dir, sub(b.min, pad), add(b.max, pad)) is .Some(t) {
+            if t < reach { return false }
+        }
+    }
+    true
+}
+
+/// The desired unit direction, or the first clear rotated direction
+/// (+0.6, -0.6, +1.2, -1.2, +1.8, -1.8 rad); zero when everything is blocked.
+priv fn avoid_dir(solids: Vec<Solid>, pos: V3, dir: V3) -> V3 {
+    if probe_clear(solids, pos, dir) { return dir }
+    let d1 = rotate_y(dir, 0.6)
+    if probe_clear(solids, pos, d1) { return d1 }
+    let d2 = rotate_y(dir, 0.0 - 0.6)
+    if probe_clear(solids, pos, d2) { return d2 }
+    let d3 = rotate_y(dir, 1.2)
+    if probe_clear(solids, pos, d3) { return d3 }
+    let d4 = rotate_y(dir, 0.0 - 1.2)
+    if probe_clear(solids, pos, d4) { return d4 }
+    let d5 = rotate_y(dir, 1.8)
+    if probe_clear(solids, pos, d5) { return d5 }
+    let d6 = rotate_y(dir, 0.0 - 1.8)
+    if probe_clear(solids, pos, d6) { return d6 }
+    v3(0.0, 0.0, 0.0)
+}
+
+priv fn ray_floor_bot(origin: V3, dir: V3) -> Option<f32> {
+    if dir.y >= 0.0 || origin.y < 0.0 { return .None }
+    .Some(origin.y / (0.0 - dir.y))
+}
+
+/// A random unit direction within `spread` radians of `base`, using the same
+/// disc method as the player's weapon scatter.
+priv fn bot_scatter(mut s: State, base: V3, spread: f32, right: V3, up: V3) -> V3 {
+    let r = std.f32.tan(spread) * std.f32.sqrt(rand01(mut s.seed))
+    let angle = std.f32.TAU * rand01(mut s.seed)
+    let side = scale(right, r * std.f32.cos(angle))
+    let rise = scale(up, r * std.f32.sin(angle))
+    normalize(add(base, add(side, rise)))
+}
+
+priv fn bot_sparks(mut s: State, point: V3, back: V3, color: V3, count: u32) {
+    for _ in 0..count {
+        if s.sparks.len() >= BOT_SPARK_CAP { return }
+        let x = rand01(mut s.seed) * 4.0 - 2.0
+        let y = rand01(mut s.seed) * 3.0
+        let z = rand01(mut s.seed) * 4.0 - 2.0
+        let life = 0.2 + rand01(mut s.seed) * 0.3
+        let vel = add(scale(back, 2.0), v3(x, y, z))
+        s.sparks.push(Spark { pos: point, vel, life, color })
+    }
+}
+
+/// Fires one trigger pull from `b`: every pellet traces solids, floor and the
+/// player, emits a tracer/sparks, and applies hurt_player on the nearest hit.
+priv fn fire_bot_shot(mut s: State, b: Bot) {
+    let spec = spec_of(b.kind)
+    let eye = add(b.pos, v3(0.0, BOT_EYE_Y, 0.0))
+    let target = add(s.player.pos, v3(0.0, BOT_TARGET_Y - 0.5 * s.player.crouch_t, 0.0))
+    let base: V3 = normalize(sub(target, eye))
+    let aim: V3 = if length(base) < 0.5 { forward_of(b.body_yaw, b.aim_pitch) } else { base }
+    let right: V3 = normalize(cross(aim, v3(0.0, 1.0, 0.0)))
+    if length(right) < 0.5 { right = right_of(b.body_yaw) }
+    let up = cross(right, aim)
+    let spread = bot_spread(b.kind)
+    let range = max_fire_range(b.kind)
+    let muzzle = add(
+        add(add(b.pos, v3(0.0, 1.35, 0.0)), scale(forward_of(b.body_yaw, 0.0), 0.55)),
+        scale(right_of(b.body_yaw), 0.25),
+    )
+    s.events |= EV_BOT_SHOT
+    for _ in 0..spec.pellets {
+        let dir = bot_scatter(mut s, aim, spread, right, up)
+        let best_dist: f32 = range
+        let found: bool = false
+        let color: V3 = v3(0.0, 0.0, 0.0)
+        let on_player: bool = false
+        let zone: u32 = ZONE_BODY
+        for solid in s.solids {
+            if ray_box(eye, dir, solid.min, solid.max) is .Some(t) {
+                if t < best_dist {
+                    best_dist = t
+                    found = true
+                    color = solid.color
+                    on_player = false
+                }
+            }
+        }
+        if ray_floor_bot(eye, dir) is .Some(t) {
+            if t < best_dist {
+                best_dist = t
+                found = true
+                color = v3(0.55, 0.50, 0.42)
+                on_player = false
+            }
+        }
+        if ray_player(s, eye, dir, best_dist) is .Some(hit) {
+            if hit.t < best_dist {
+                best_dist = hit.t
+                found = true
+                color = v3(1.0, 0.35, 0.3)
+                on_player = true
+                zone = hit.zone
+            }
+        }
+        let point = add(eye, scale(dir, best_dist))
+        if s.tracers.len() < TRACER_CAP {
+            s.tracers.push(Tracer { a: muzzle, b: point, life: 0.07 })
+        }
+        if found {
+            bot_sparks(mut s, point, normalize(sub(eye, point)), color, BOT_SPARKS)
+            if on_player { hurt_player(mut s, zone) }
+        }
+    }
+}
+
+/// Index of the free spawn point farthest from the player.
+pub fn farthest_spawn(s: State) -> u64 {
+    let points = pve_spawn_points()
+    let chosen: u64 = 0
+    let best: f32 = -1.0
+    let found = false
+    for i in 0..points.len() {
+        let taken = false
+        for j in 0..s.bots.len() {
+            let other = s.bots[j]
+            if other.alive && other.spawn_at == i.to_u32() { taken = true }
+        }
+        if taken { continue }
+        let p = points[i]
+        let dx = p.x - s.player.pos.x
+        let dz = p.z - s.player.pos.z
+        let d = dx * dx + dz * dz
+        if !found || d > best {
+            chosen = i
+            best = d
+            found = true
+        }
+    }
+    if found { return chosen }
+    // More respawning bots than spawn points (not expected): ignore occupancy.
+    for i in 0..points.len() {
+        let p = points[i]
+        let dx = p.x - s.player.pos.x
+        let dz = p.z - s.player.pos.z
+        let d = dx * dx + dz * dz
+        if !found || d > best {
+            chosen = i
+            best = d
+            found = true
+        }
+    }
+    chosen
+}
+
+pub fn update_bots(mut s: State, dt: f32) {
+    for i in 0..s.bots.len() {
+        let b = s.bots[i]
+        if !b.alive {
+            // Fall, hide, then respawn at a spawn point far from the player.
+            b.down_t = std.f32.max(b.down_t - dt, 0.0)
+            b.respawn_t = std.f32.max(b.respawn_t - dt, 0.0)
+            if b.respawn_t <= 0.0 {
+                let at = farthest_spawn(s)
+                let points = pve_spawn_points()
+                s.bots[i] = make_bot(b.id, b.kind, points[at], at.to_u32())
+            } else {
+                s.bots[i] = b
+            }
+            continue
+        }
+        // Timers.
+        b.stun_t = std.f32.max(b.stun_t - dt, 0.0)
+        b.flash_t = std.f32.max(b.flash_t - dt, 0.0)
+        b.cooldown = std.f32.max(b.cooldown - dt, 0.0)
+        b.fire_pause = std.f32.max(b.fire_pause - dt, 0.0)
+        b.strafe_t = std.f32.max(b.strafe_t - dt, 0.0)
+        if b.reload_left > 0.0 {
+            b.reload_left = std.f32.max(b.reload_left - dt, 0.0)
+            if b.reload_left <= 0.0 { b.ammo = spec_of(b.kind).mag }
+        }
+        // Stunned bots and dead players freeze the bot: no aim, movement or fire.
+        if s.player.dead_t > 0.0 || b.stun_t > 0.0 {
+            b.vel.x = approach(b.vel.x, 0.0, BOT_ACCEL, dt)
+            b.vel.z = approach(b.vel.z, 0.0, BOT_ACCEL, dt)
+            b.speed = 0.0
+            s.bots[i] = b
+            continue
+        }
+
+        // Aim at the player's chest (lower while the player crouches).
+        let eye = add(b.pos, v3(0.0, BOT_EYE_Y, 0.0))
+        let target = add(s.player.pos, v3(0.0, BOT_TARGET_Y - 0.5 * s.player.crouch_t, 0.0))
+        let dx = target.x - b.pos.x
+        let dz = target.z - b.pos.z
+        let dist = std.f32.hypot(dx, dz)
+        let desired_yaw = std.f32.atan2(dx, 0.0 - dz)
+        b.body_yaw = turn_bot(b.body_yaw, desired_yaw, BOT_TURN_RATE, dt)
+        b.aim_pitch = std.f32.atan2(target.y - eye.y, dist)
+        let los = line_clear(s.solids, eye, target)
+
+        // Choose a desired horizontal direction and speed.
+        let dir: V3 = v3(0.0, 0.0, 0.0)
+        let move_speed: f32 = 0.0
+        if !los {
+            if dist > BOT_MIN_DIST {
+                dir = v3(dx / dist, 0.0, dz / dist)
+                move_speed = BOT_APPROACH_SPEED
+            }
+        } else {
+            let pref = preferred_range(b.kind)
+            if dist > pref + 2.0 {
+                dir = v3(dx / dist, 0.0, dz / dist)
+                move_speed = BOT_APPROACH_SPEED
+            } else if dist < pref - 2.0 {
+                // Back off directly away from the player, keeping a minimum gap.
+                if dist > 0.001 {
+                    dir = v3(0.0 - dx / dist, 0.0, 0.0 - dz / dist)
+                } else {
+                    dir = scale(forward_of(b.body_yaw, 0.0), -1.0)
+                }
+                move_speed = BOT_APPROACH_SPEED
+            } else {
+                if b.strafe_t <= 0.0 {
+                    b.strafe = 0.0 - b.strafe
+                    b.strafe_t = 0.8 + rand01(mut s.seed) * 1.4
+                }
+                dir = scale(right_of(b.body_yaw), b.strafe)
+                move_speed = BOT_STRAFE_SPEED
+            }
+        }
+
+        // Local obstacle avoidance: probe ahead and take the first clear turn.
+        if move_speed > 0.0 && length(dir) > 0.001 {
+            dir = normalize(dir)
+            let chosen = avoid_dir(s.solids, b.pos, dir)
+            if length(chosen) > 0.5 {
+                dir = chosen
+            } else {
+                dir = v3(0.0, 0.0, 0.0)
+                move_speed = 0.0
+            }
+        } else {
+            dir = v3(0.0, 0.0, 0.0)
+            move_speed = 0.0
+        }
+
+        // Velocity, slide collision and ground contact (bots stay on the floor).
+        let goal = scale(dir, move_speed)
+        b.vel.x = approach(b.vel.x, goal.x, BOT_ACCEL, dt)
+        b.vel.z = approach(b.vel.z, goal.z, BOT_ACCEL, dt)
+        let old = b.pos
+        let next = old
+        next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+        next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+        next.y = 0.0
+        b.on_ground = true
+        b.vel_y = 0.0
+        if dt > 0.0 {
+            let moved_x = next.x - old.x
+            let moved_z = next.z - old.z
+            if std.f32.abs(moved_x - b.vel.x * dt) > 0.0001 { b.vel.x = moved_x / dt }
+            if std.f32.abs(moved_z - b.vel.z * dt) > 0.0001 { b.vel.z = moved_z / dt }
+            let moved = std.f32.hypot(moved_x, moved_z)
+            b.pos = next
+            b.speed = moved / dt
+            b.walk_phase = std.f32.rem_euclid(b.walk_phase + moved * BOT_STRIDE, std.f32.TAU)
+        } else {
+            b.pos = next
+            b.speed = 0.0
+        }
+
+        // Persist aim/movement/ammo state before shot effects touch the state.
+        s.bots[i] = b
+
+        // Firing.
+        if los && dist <= max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {
+            let spec = spec_of(b.kind)
+            if b.ammo == 0 {
+                b.reload_left = spec.reload_time
+                b.burst_left = 0
+                b.fire_pause = 0.0
+            } else if b.fire_pause <= 0.0 && b.cooldown <= 0.0 {
+                if b.kind == RIFLE {
+                    if b.burst_left == 0 {
+                        b.burst_left = 3
+                    }
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.burst_left -= 1
+                    b.cooldown = spec.interval * 1.4
+                    if b.burst_left == 0 {
+                        b.fire_pause = 1.2 + rand01(mut s.seed) * 0.8
+                    }
+                } else if b.kind == PISTOL {
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.cooldown = 0.9 + rand01(mut s.seed) * 0.4
+                } else {
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.cooldown = 2.0 + rand01(mut s.seed) * 0.5
+                }
+            }
+        }
+        s.bots[i] = b
+    }
+}

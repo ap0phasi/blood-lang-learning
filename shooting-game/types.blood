@@ -13,6 +13,27 @@ pub const EV_EMPTY: u32 = 16
 pub const EV_PISTOL: u32 = 32
 pub const EV_SHOTGUN: u32 = 64
 pub const EV_SWITCH: u32 = 128
+pub const EV_HURT: u32 = 256
+pub const EV_BOT_SHOT: u32 = 512
+
+pub const MODE_RANGE: u32 = 0
+pub const MODE_PVE: u32 = 1
+
+pub const ZONE_HEAD: u32 = 0
+pub const ZONE_BODY: u32 = 1
+pub const ZONE_LIMB: u32 = 2
+
+pub const FIGHTER_HP: i32 = 12
+pub const DMG_HEAD: i32 = 12
+pub const DMG_BODY: i32 = 3
+pub const DMG_LIMB: i32 = 2
+
+pub const BOT_COUNT: u64 = 3
+pub const BOT_RESPAWN: f32 = 3.0
+pub const PLAYER_RESPAWN: f32 = 2.0
+pub const PLAYER_INVULN: f32 = 1.0
+pub const BOT_STUN: f32 = 0.4
+pub const PLAYER_STUN: f32 = 0.3
 
 pub const RIFLE: u32 = 0
 pub const PISTOL: u32 = 1
@@ -85,6 +106,11 @@ pub struct Player {
     crouch_t: f32 // 0 standing .. 1 crouched
     crouch_was: bool
     jump_spent: bool // this press already stood the player up
+    hp: i32
+    stun_t: f32
+    hurt_t: f32
+    dead_t: f32
+    invuln_t: f32
 }
 
 @derive(Copy)
@@ -120,6 +146,7 @@ pub struct Weapon {
     kill_t: f32 // kill marker time left
     trigger_was: bool
     queued: bool // semi-auto shot waiting for cooldown
+    hit_zone: u32 // last hit zone, for HUD feedback
 }
 
 @derive(Copy)
@@ -135,6 +162,35 @@ pub struct Target {
     hp: u32
     down_t: f32 // > 0 while destroyed, counts down to respawn
     flash_t: f32
+}
+
+@derive(Copy)
+pub struct Bot {
+    id: u32
+    kind: u32 // fixed weapon: RIFLE, PISTOL or SHOTGUN
+    pos: V3 // feet
+    vel: V3 // horizontal velocity, m/s
+    vel_y: f32
+    on_ground: bool
+    body_yaw: f32
+    aim_pitch: f32
+    walk_phase: f32
+    speed: f32
+    hp: i32
+    alive: bool
+    down_t: f32 // > 0 while falling after death
+    respawn_t: f32 // > 0 while waiting to respawn
+    stun_t: f32
+    flash_t: f32
+    ammo: u32
+    cooldown: f32
+    reload_left: f32
+    burst_left: u32
+    fire_pause: f32
+    strafe: f32 // -1 or +1 strafe direction
+    strafe_t: f32
+    think_t: f32
+    spawn_at: u32 // index into pve_spawn_points()
 }
 
 @derive(Copy)
@@ -157,4 +213,8 @@ pub struct State {
     events: u32 // EV_* bits raised during the latest step
     time: f32
     seed: u64
+    mode: u32
+    bots: Vec<Bot>
+    kills: u32
+    deaths: u32
 }
