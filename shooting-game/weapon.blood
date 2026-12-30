@@ -60,6 +60,16 @@ priv fn cast(s: State, origin: V3, dir: V3, range: f32) -> Impact {
         zone: ZONE_BODY,
     }
     for b in s.solids {
+        let seg_end = add(origin, scale(dir, best.dist))
+        let lo_x = std.f32.min(origin.x, seg_end.x)
+        let hi_x = std.f32.max(origin.x, seg_end.x)
+        let lo_y = std.f32.min(origin.y, seg_end.y)
+        let hi_y = std.f32.max(origin.y, seg_end.y)
+        let lo_z = std.f32.min(origin.z, seg_end.z)
+        let hi_z = std.f32.max(origin.z, seg_end.z)
+        if b.max.x < lo_x || b.min.x > hi_x { continue }
+        if b.max.y < lo_y || b.min.y > hi_y { continue }
+        if b.max.z < lo_z || b.min.z > hi_z { continue }
         if ray_box(origin, dir, b.min, b.max) is .Some(t) {
             if t < best.dist {
                 best.found = true

@@ -49,50 +49,114 @@ priv fn blocks_height(solid: Solid, y: f32, height: f32) -> bool {
 /// Moves the body circle by `vel * dt` and pushes it out of every blocking
 /// solid along the contact normal, iterating so corners and doorways slide
 /// cleanly instead of clamping both axes to the same point.
-priv fn move_body(solids: Vec<Solid>, p: V3, vel: V3, dt: f32, height: f32) -> V3 {
+priv fn move_body(g: SolidGrid, solids: Vec<Solid>, p: V3, vel: V3, dt: f32, height: f32) -> V3 {
     let lo = BODY_RADIUS - ARENA
     let hi = ARENA - BODY_RADIUS
-    let x = clampf(p.x + vel.x * dt, lo, hi)
-    let z = clampf(p.z + vel.z * dt, lo, hi)
-    for _ in 0..4 {
-        let overlapped = false
-        for i in 0..solids.len() {
-            let b = solids[i]
-            if !blocks_height(b, p.y, height) { continue }
-            let cx = clampf(x, b.min.x, b.max.x)
-            let cz = clampf(z, b.min.z, b.max.z)
-            let ox = x - cx
-            let oz = z - cz
-            let d2 = ox * ox + oz * oz
-            if d2 < BODY_RADIUS * BODY_RADIUS {
-                overlapped = true
-                if d2 > 0.00000001 {
-                    let d = std.f32.sqrt(d2)
-                    let k = (BODY_RADIUS - d) / d
-                    x += ox * k
-                    z += oz * k
-                } else {
-                    // Centre is on or inside the box: leave via the nearest face.
-                    let left = x - b.min.x
-                    let right = b.max.x - x
-                    let low = z - b.min.z
-                    let high = b.max.z - z
-                    let nearest = std.f32.min(std.f32.min(left, right), std.f32.min(low, high))
-                    if nearest == left {
-                        x = b.min.x - BODY_RADIUS
-                    } else if nearest == right {
-                        x = b.max.x + BODY_RADIUS
-                    } else if nearest == low {
-                        z = b.min.z - BODY_RADIUS
+    let x0 = clampf(p.x + vel.x * dt, lo, hi)
+    let z0 = clampf(p.z + vel.z * dt, lo, hi)
+    // Up to four resolve passes can each push the body out by BODY_RADIUS.
+    let pad = BODY_RADIUS * 4.0
+    let x = x0
+    let z = z0
+    if !grid_ok(g) {
+        for _ in 0..4 {
+            let overlapped = false
+            for i in 0..solids.len() {
+                let b = solids[i]
+                if !blocks_height(b, p.y, height) { continue }
+                let cx = clampf(x, b.min.x, b.max.x)
+                let cz = clampf(z, b.min.z, b.max.z)
+                let ox = x - cx
+                let oz = z - cz
+                let d2 = ox * ox + oz * oz
+                if d2 < BODY_RADIUS * BODY_RADIUS {
+                    overlapped = true
+                    if d2 > 0.00000001 {
+                        let d = std.f32.sqrt(d2)
+                        let k = (BODY_RADIUS - d) / d
+                        x += ox * k
+                        z += oz * k
                     } else {
-                        z = b.max.z + BODY_RADIUS
+                        // Centre is on or inside the box: leave via the nearest face.
+                        let left = x - b.min.x
+                        let right = b.max.x - x
+                        let low = z - b.min.z
+                        let high = b.max.z - z
+                        let nearest = std.f32.min(std.f32.min(left, right), std.f32.min(low, high))
+                        if nearest == left {
+                            x = b.min.x - BODY_RADIUS
+                        } else if nearest == right {
+                            x = b.max.x + BODY_RADIUS
+                        } else if nearest == low {
+                            z = b.min.z - BODY_RADIUS
+                        } else {
+                            z = b.max.z + BODY_RADIUS
+                        }
                     }
                 }
+                x = clampf(x, lo, hi)
+                z = clampf(z, lo, hi)
             }
-            x = clampf(x, lo, hi)
-            z = clampf(z, lo, hi)
+            if !overlapped { break }
         }
-        if !overlapped { break }
+    } else {
+        let mask = grid_query(
+            g,
+            std.f32.min(p.x, x0) - pad,
+            std.f32.max(p.x, x0) + pad,
+            std.f32.min(p.z, z0) - pad,
+            std.f32.max(p.z, z0) + pad,
+        )
+        for _ in 0..4 {
+            let overlapped = false
+            let w: u64 = 0
+            while w < GRID_WORDS {
+                let bits = mask[w]
+                while bits != 0 {
+                    let bit = std.u64.trailing_zeros(bits)
+                    bits = bits & (bits - 1u64)
+                    let idx = w * 64 + bit
+                    if idx < solids.len() {
+                        let b = solids[idx]
+                        if !blocks_height(b, p.y, height) { continue }
+                        let cx = clampf(x, b.min.x, b.max.x)
+                        let cz = clampf(z, b.min.z, b.max.z)
+                        let ox = x - cx
+                        let oz = z - cz
+                        let d2 = ox * ox + oz * oz
+                        if d2 < BODY_RADIUS * BODY_RADIUS {
+                            overlapped = true
+                            if d2 > 0.00000001 {
+                                let d = std.f32.sqrt(d2)
+                                let k = (BODY_RADIUS - d) / d
+                                x += ox * k
+                                z += oz * k
+                            } else {
+                                // Centre is on or inside the box: leave via the nearest face.
+                                let left = x - b.min.x
+                                let right = b.max.x - x
+                                let low = z - b.min.z
+                                let high = b.max.z - z
+                                let nearest = std.f32.min(std.f32.min(left, right), std.f32.min(low, high))
+                                if nearest == left {
+                                    x = b.min.x - BODY_RADIUS
+                                } else if nearest == right {
+                                    x = b.max.x + BODY_RADIUS
+                                } else if nearest == low {
+                                    z = b.min.z - BODY_RADIUS
+                                } else {
+                                    z = b.max.z + BODY_RADIUS
+                                }
+                            }
+                        }
+                        x = clampf(x, lo, hi)
+                        z = clampf(z, lo, hi)
+                    }
+                }
+                w += 1
+            }
+            if !overlapped { break }
+        }
     }
     v3(x, p.y, z)
 }
@@ -120,7 +184,87 @@ priv fn support(solids: Vec<Solid>, p: V3) -> f32 {
     top
 }
 
+/// Grid candidate version of `can_stand`.
+priv fn can_stand_grid(g: SolidGrid, solids: Vec<Solid>, p: V3) -> bool {
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if b.min.y < p.y + CROUCH_HEIGHT - 0.01 || b.min.y >= p.y + BODY_HEIGHT - 0.01 { continue }
+            let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+            let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+            if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { return false }
+        }
+        return true
+    }
+    let mask = grid_query(
+        g,
+        p.x - BODY_RADIUS,
+        p.x + BODY_RADIUS,
+        p.z - BODY_RADIUS,
+        p.z + BODY_RADIUS,
+    )
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                if b.min.y < p.y + CROUCH_HEIGHT - 0.01 || b.min.y >= p.y + BODY_HEIGHT - 0.01 { continue }
+                let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+                let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+                if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { return false }
+            }
+        }
+        w += 1
+    }
+    true
+}
+
+/// Grid candidate version of `support`.
+priv fn support_grid(g: SolidGrid, solids: Vec<Solid>, p: V3) -> f32 {
+    let top: f32 = 0.0
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if b.max.y > p.y + 0.01 || b.max.y <= top { continue }
+            let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+            let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+            if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { top = b.max.y }
+        }
+        return top
+    }
+    let mask = grid_query(
+        g,
+        p.x - BODY_RADIUS,
+        p.x + BODY_RADIUS,
+        p.z - BODY_RADIUS,
+        p.z + BODY_RADIUS,
+    )
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                if b.max.y > p.y + 0.01 || b.max.y <= top { continue }
+                let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+                let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+                if dx * dx + dz * dz < BODY_RADIUS * BODY_RADIUS { top = b.max.y }
+            }
+        }
+        w += 1
+    }
+    top
+}
+
 pub fn update_player(mut s: State, input: Input) {
+    ensure_grid(mut s)
     let dt = clampf(input.dt, 0.0, MAX_DT)
     if dt <= 0.0 { return }
 
@@ -138,19 +282,19 @@ pub fn update_player(mut s: State, input: Input) {
     s.player.crouch_was = input.crouch
     if crouch_pressed && s.player.on_ground {
         if s.player.crouched {
-            if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+            if can_stand_grid(s.grid, s.solids, s.player.pos) { s.player.crouched = false }
         } else {
             s.player.crouched = true
         }
     }
     // Sprinting stands up and keeps sprinting.
     if sprinting(input) && s.player.crouched {
-        if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+        if can_stand_grid(s.grid, s.solids, s.player.pos) { s.player.crouched = false }
     }
     // Jumping while crouched only stands up.
     let jump_ok = input.jump && s.player.on_ground && !s.player.jump_spent
     if input.jump && s.player.crouched {
-        if can_stand(s.solids, s.player.pos) { s.player.crouched = false }
+        if can_stand_grid(s.grid, s.solids, s.player.pos) { s.player.crouched = false }
         jump_ok = false
         s.player.jump_spent = true
     }
@@ -193,14 +337,14 @@ pub fn update_player(mut s: State, input: Input) {
 
     let height: f32 = if s.player.crouched { CROUCH_HEIGHT } else { BODY_HEIGHT }
     let old = s.player.pos
-    let next = move_body(s.solids, old, s.player.vel, dt, height)
+    let next = move_body(s.grid, s.solids, old, s.player.vel, dt, height)
 
     if jump_ok {
         s.player.vel_y = JUMP_SPEED
         s.player.on_ground = false
         s.player.jump_spent = true
     }
-    let floor = support(s.solids, next)
+    let floor = support_grid(s.grid, s.solids, next)
     let y = next.y + s.player.vel_y * dt - 0.5 * GRAVITY * dt * dt
     s.player.vel_y = s.player.vel_y - GRAVITY * dt
     if y <= floor && s.player.vel_y <= 0.0 {

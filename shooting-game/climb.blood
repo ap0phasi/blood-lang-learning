@@ -109,11 +109,36 @@ priv fn circle_hits(b: Solid, x: f32, z: f32) -> bool {
 
 /// Standing room for a body at `p` (its feet): nothing else occupies the space
 /// it would stand in.
-priv fn standing_room(solids: Vec<Solid>, p: V3) -> bool {
-    for i in 0..solids.len() {
-        let b = solids[i]
-        if b.max.y <= p.y + 0.01 || b.min.y >= p.y + CL_HEIGHT - 0.01 { continue }
-        if circle_hits(b, p.x, p.z) { return false }
+priv fn standing_room(g: SolidGrid, solids: Vec<Solid>, p: V3) -> bool {
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if b.max.y <= p.y + 0.01 || b.min.y >= p.y + CL_HEIGHT - 0.01 { continue }
+            if circle_hits(b, p.x, p.z) { return false }
+        }
+        return true
+    }
+    let mask = grid_query(
+        g,
+        p.x - CL_RADIUS,
+        p.x + CL_RADIUS,
+        p.z - CL_RADIUS,
+        p.z + CL_RADIUS,
+    )
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                if b.max.y <= p.y + 0.01 || b.min.y >= p.y + CL_HEIGHT - 0.01 { continue }
+                if circle_hits(b, p.x, p.z) { return false }
+            }
+        }
+        w += 1
     }
     true
 }
@@ -221,7 +246,7 @@ pub fn try_start_scramble(mut s: State, input: Input, wish: V3) -> bool {
             if dot(facing, inward) <= FACE_DOT { continue }
             let landing = v3(p.x - n.x * (d + LAND_IN), b.max.y, p.z - n.z * (d + LAND_IN))
             if !over_top(b, landing) { continue }
-            if !standing_room(s.solids, landing) { continue }
+            if !standing_room(s.grid, s.solids, landing) { continue }
             if d < best_d {
                 best_d = d
                 best_n = n

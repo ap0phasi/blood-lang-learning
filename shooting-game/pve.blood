@@ -2,13 +2,24 @@ namespace shooter
 
 // PvE arena mode: setup, damage, death/respawn and the frame step.
 
+pub const PVE_SPAWN_COUNT: u64 = 5
+
+pub fn pve_spawn_at(i: u64) -> V3 {
+    match i {
+        0 => v3(0.0, 0.0, -15.0),
+        1 => v3(-15.0, 0.0, -10.0),
+        2 => v3(15.0, 0.0, -12.0),
+        3 => v3(-18.0, 0.0, 5.0),
+        4 => v3(5.0, 0.0, -25.0),
+        _ => v3(0.0, 0.0, -15.0),
+    }
+}
+
 pub fn pve_spawn_points() -> Vec<V3> {
     let points: Vec<V3> = []
-    points.push(v3(0.0, 0.0, -15.0))
-    points.push(v3(-15.0, 0.0, -10.0))
-    points.push(v3(15.0, 0.0, -12.0))
-    points.push(v3(-18.0, 0.0, 5.0))
-    points.push(v3(5.0, 0.0, -25.0))
+    for i in 0..PVE_SPAWN_COUNT {
+        points.push(pve_spawn_at(i))
+    }
     points
 }
 
@@ -67,6 +78,7 @@ pub fn reset_weapon(mut s: State) {
 
 pub fn start_pve(mut s: State) {
     s.mode = MODE_PVE
+    s.grid = build_grid(s.solids)
     s.targets.clear()
     s.tracers.clear()
     s.sparks.clear()
@@ -96,11 +108,11 @@ pub fn start_pve(mut s: State) {
     s.player.invuln_t = 0.0
     s.climb = climb_idle()
     reset_weapon(mut s)
-    let points = pve_spawn_points()
     let bots: Vec<Bot> = []
-    for i in 0..BOT_COUNT {
+    for i in 0..PVE_SPAWN_COUNT {
+        if i >= BOT_COUNT { break }
         let kind = i.to_u32()
-        bots.push(make_bot(kind, kind, points[i], kind))
+        bots.push(make_bot(kind, kind, pve_spawn_at(i), kind))
     }
     s.bots = bots
 }

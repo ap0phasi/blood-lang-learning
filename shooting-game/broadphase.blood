@@ -1,0 +1,146 @@
+namespace shooter
+
+// XZ uniform-grid broadphase over `solids` for local point/short-segment
+// queries. Cells reference the first 256 solids by bitmask.
+
+pub const GRID_CELL: f32 = 4.0
+pub const GRID_MAX_SOLIDS: u64 = 256
+pub const GRID_WORDS: u64 = 4
+priv const GRID_MAX_CELLS: u32 = 16
+
+pub struct SolidGrid {
+    ok: bool // true when grid usable (<=256 solids, <=16x16 cells)
+    count: u64 // solids.len() at build time
+    hash: u64 // fingerprint of solids geometry
+    min_x: f32
+    min_z: f32
+    cols: u32
+    rows: u32
+    bits: Vec<u64> // rows*cols*GRID_WORDS words, cell c word w at (c*GRID_WORDS + w)
+}
+
+priv fn fallback_grid(count: u64, hash: u64) -> SolidGrid {
+    SolidGrid {
+        ok: false,
+        count,
+        hash,
+        min_x: 0.0,
+        min_z: 0.0,
+        cols: 0,
+        rows: 0,
+        bits: [],
+    }
+}
+
+pub fn empty_grid() -> SolidGrid {
+    fallback_grid(0, 0)
+}
+
+priv fn hash_mix(h: u64, x: u64) -> u64 {
+    std.u64.wrapping_mul(h ^ x, 0x0000_0100_0000_01B3)
+}
+
+pub fn solids_hash(solids: Vec<Solid>) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    h = hash_mix(h, solids.len())
+    for b in solids {
+        h = hash_mix(h, std.f32.to_bits(b.min.x).to_u64())
+        h = hash_mix(h, std.f32.to_bits(b.min.y).to_u64())
+        h = hash_mix(h, std.f32.to_bits(b.min.z).to_u64())
+        h = hash_mix(h, std.f32.to_bits(b.max.x).to_u64())
+        h = hash_mix(h, std.f32.to_bits(b.max.y).to_u64())
+        h = hash_mix(h, std.f32.to_bits(b.max.z).to_u64())
+    }
+    h
+}
+
+priv fn grid_cell(coord: f32, min_c: f32, n: u32) -> u32 {
+    let hi = (n - 1).to_f32()
+    clampf((coord - min_c) / GRID_CELL, 0.0, hi).to_u32_sat()
+}
+
+pub fn build_grid(solids: Vec<Solid>) -> SolidGrid {
+    let hash = solids_hash(solids)
+    let count = solids.len()
+    if count == 0 || count > GRID_MAX_SOLIDS {
+        return fallback_grid(count, hash)
+    }
+    let first = solids[0]
+    let min_x = first.min.x
+    let max_x = first.max.x
+    let min_z = first.min.z
+    let max_z = first.max.z
+    for b in solids {
+        min_x = std.f32.min(min_x, b.min.x)
+        max_x = std.f32.max(max_x, b.max.x)
+        min_z = std.f32.min(min_z, b.min.z)
+        max_z = std.f32.max(max_z, b.max.z)
+    }
+    let cols_raw = std.f32.ceil((max_x - min_x) / GRID_CELL).to_u32_sat()
+    let cols: u32 = if cols_raw < 1 { 1 } else { cols_raw }
+    let rows_raw = std.f32.ceil((max_z - min_z) / GRID_CELL).to_u32_sat()
+    let rows: u32 = if rows_raw < 1 { 1 } else { rows_raw }
+    if cols > GRID_MAX_CELLS || rows > GRID_MAX_CELLS {
+        return fallback_grid(count, hash)
+    }
+    let cells = cols.to_u64() * rows.to_u64()
+    let bits: Vec<u64> = Vec.filled<u64>(cells * GRID_WORDS, 0u64)
+    for i in 0..count {
+        let b = solids[i]
+        let x0 = grid_cell(b.min.x, min_x, cols)
+        let x1 = grid_cell(b.max.x, min_x, cols)
+        let z0 = grid_cell(b.min.z, min_z, rows)
+        let z1 = grid_cell(b.max.z, min_z, rows)
+        let word = i >> 6
+        let flag = 1u64 << (i & 63)
+        for r in z0..=z1 {
+            for c in x0..=x1 {
+                let at = (r.to_u64() * cols.to_u64() + c.to_u64()) * GRID_WORDS + word
+                bits[at] = bits[at] | flag
+            }
+        }
+    }
+    SolidGrid {
+        ok: true,
+        count,
+        hash,
+        min_x,
+        min_z,
+        cols,
+        rows,
+        bits,
+    }
+}
+
+pub fn ensure_grid(mut s: State) {
+    let h = solids_hash(s.solids)
+    if s.grid.hash == h && s.grid.count == s.solids.len() { return }
+    let g = build_grid(s.solids)
+    s.grid = g
+}
+
+pub fn grid_ok(g: SolidGrid) -> bool { g.ok }
+
+pub fn grid_query(g: SolidGrid, min_x: f32, max_x: f32, min_z: f32, max_z: f32) -> [u64; 4] {
+    let out = [0u64, 0u64, 0u64, 0u64]
+    if !g.ok { return out }
+    let qx0 = grid_cell(min_x, g.min_x, g.cols)
+    let qx1 = grid_cell(max_x, g.min_x, g.cols)
+    let qz0 = grid_cell(min_z, g.min_z, g.rows)
+    let qz1 = grid_cell(max_z, g.min_z, g.rows)
+    let cx0 = if qx0 < qx1 { qx0 } else { qx1 }
+    let cx1 = if qx0 < qx1 { qx1 } else { qx0 }
+    let cz0 = if qz0 < qz1 { qz0 } else { qz1 }
+    let cz1 = if qz0 < qz1 { qz1 } else { qz0 }
+    for r in cz0..=cz1 {
+        for c in cx0..=cx1 {
+            let base = (r.to_u64() * g.cols.to_u64() + c.to_u64()) * GRID_WORDS
+            let w: u64 = 0
+            while w < GRID_WORDS {
+                out[w] = out[w] | g.bits[base + w]
+                w += 1
+            }
+        }
+    }
+    out
+}

@@ -68,7 +68,102 @@ priv fn camera_clearance(solids: Vec<Solid>, pivot: V3, desired: V3) -> f32 {
     clampf(best, 0.0, full)
 }
 
+/// Grid candidate version of `camera_y_bounds`.
+priv fn camera_y_bounds_grid(
+    g: SolidGrid,
+    solids: Vec<Solid>,
+    x: f32,
+    z: f32,
+    pivot_y: f32,
+) -> (f32, f32) {
+    let local_floor: f32 = 0.0
+    let ceiling: f32 = std.f32.INFINITY
+    let step_top = pivot_y + CAM_STEP_UP
+    let ceil_bottom = pivot_y + CAM_CEIL_ABOVE
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if x < b.min.x || x > b.max.x || z < b.min.z || z > b.max.z { continue }
+            if b.max.y <= step_top {
+                local_floor = std.f32.max(local_floor, b.max.y)
+            }
+            if b.min.y >= ceil_bottom {
+                ceiling = std.f32.min(ceiling, b.min.y)
+            }
+        }
+    } else {
+        let mask = grid_query(g, x, x, z, z)
+        let w: u64 = 0
+        while w < GRID_WORDS {
+            let bits = mask[w]
+            while bits != 0 {
+                let bit = std.u64.trailing_zeros(bits)
+                bits = bits & (bits - 1u64)
+                let idx = w * 64 + bit
+                if idx < solids.len() {
+                    let b = solids[idx]
+                    if x < b.min.x || x > b.max.x || z < b.min.z || z > b.max.z { continue }
+                    if b.max.y <= step_top {
+                        local_floor = std.f32.max(local_floor, b.max.y)
+                    }
+                    if b.min.y >= ceil_bottom {
+                        ceiling = std.f32.min(ceiling, b.min.y)
+                    }
+                }
+            }
+            w += 1
+        }
+    }
+    let lo = local_floor + CAM_FLOOR_CLEAR
+    let hi = ceiling - CAM_CEIL_CLEAR
+    if lo > hi { return (hi, hi) }
+    (lo, hi)
+}
+
+/// Grid candidate version of `camera_clearance`.
+priv fn camera_clearance_grid(g: SolidGrid, solids: Vec<Solid>, pivot: V3, desired: V3) -> f32 {
+    let offset = sub(desired, pivot)
+    let full = length(offset)
+    if full < 0.0001 { return full }
+    let dir = scale(offset, 1.0 / full)
+    let margin = v3(CAM_RADIUS, CAM_RADIUS, CAM_RADIUS)
+    let best = full
+    // The raytest expands every solid by CAM_RADIUS, so pad the query box too.
+    let qx0 = std.f32.min(pivot.x, desired.x) - CAM_RADIUS
+    let qx1 = std.f32.max(pivot.x, desired.x) + CAM_RADIUS
+    let qz0 = std.f32.min(pivot.z, desired.z) - CAM_RADIUS
+    let qz1 = std.f32.max(pivot.z, desired.z) + CAM_RADIUS
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if ray_box(pivot, dir, sub(b.min, margin), add(b.max, margin)) is .Some(t) {
+                best = std.f32.min(best, t)
+            }
+        }
+    } else {
+        let mask = grid_query(g, qx0, qx1, qz0, qz1)
+        let w: u64 = 0
+        while w < GRID_WORDS {
+            let bits = mask[w]
+            while bits != 0 {
+                let bit = std.u64.trailing_zeros(bits)
+                bits = bits & (bits - 1u64)
+                let idx = w * 64 + bit
+                if idx < solids.len() {
+                    let b = solids[idx]
+                    if ray_box(pivot, dir, sub(b.min, margin), add(b.max, margin)) is .Some(t) {
+                        best = std.f32.min(best, t)
+                    }
+                }
+            }
+            w += 1
+        }
+    }
+    clampf(best, 0.0, full)
+}
+
 pub fn update_camera(mut s: State, input: Input) {
+    ensure_grid(mut s)
     let dt = clampf(input.dt, 0.0, MAX_DT)
 
     let swap_pressed = input.swap && !s.cam.swap_was
@@ -101,13 +196,13 @@ pub fn update_camera(mut s: State, input: Input) {
     )
     let desired = sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
 
-    let yb = camera_y_bounds(s.solids, desired.x, desired.z, pivot.y)
+    let yb = camera_y_bounds_grid(s.grid, s.solids, desired.x, desired.z, pivot.y)
     desired.y = clampf(desired.y, yb.0, yb.1)
 
     let offset = sub(desired, pivot)
     let full = length(offset)
     let dir = if full > 0.000001 { scale(offset, 1.0 / full) } else { v3(0.0, 0.0, 0.0) }
-    let safe = camera_clearance(s.solids, pivot, desired)
+    let safe = camera_clearance_grid(s.grid, s.solids, pivot, desired)
 
     if s.cam.rig_len < 0.0 {
         s.cam.rig_len = safe

@@ -20,20 +20,26 @@ pub fn update_targets(mut s: State, dt: f32) {
 
 /// Ages tracers and sparks, moves sparks and drops the dead ones.
 pub fn update_effects(mut s: State, dt: f32) {
-    let tracers: Vec<Tracer> = []
-    for t in s.tracers {
-        let next = t
+    let w: u64 = 0
+    for i in 0..s.tracers.len() {
+        let next = s.tracers[i]
         next.life -= dt
-        if next.life > 0.0 { tracers.push(next) }
+        if next.life > 0.0 {
+            s.tracers[w] = next
+            w += 1
+        }
     }
-    s.tracers = tracers
-    let sparks: Vec<Spark> = []
-    for p in s.sparks {
-        let next = p
+    s.tracers.truncate(w)
+    w = 0
+    for i in 0..s.sparks.len() {
+        let next = s.sparks[i]
         next.life -= dt
         next.vel.y -= SPARK_GRAVITY * dt
         next.pos = add(next.pos, scale(next.vel, dt))
-        if next.life > 0.0 { sparks.push(next) }
+        if next.life > 0.0 {
+            s.sparks[w] = next
+            w += 1
+        }
     }
-    s.sparks = sparks
+    s.sparks.truncate(w)
 }

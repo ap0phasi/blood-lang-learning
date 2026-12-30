@@ -68,10 +68,14 @@ pub fn line_clear(solids: Vec<Solid>, from: V3, to: V3) -> bool {
     let dist = length(delta)
     if dist < 0.000001 { return true }
     let dir = scale(delta, 1.0 / dist)
+    let lo = v3(std.f32.min(from.x, to.x), std.f32.min(from.y, to.y), std.f32.min(from.z, to.z))
+    let hi = v3(std.f32.max(from.x, to.x), std.f32.max(from.y, to.y), std.f32.max(from.z, to.z))
+    let limit = dist - 0.01
     for b in solids {
-        if ray_box(from, dir, b.min, b.max) is .Some(t) {
-            if t < dist - 0.01 { return false }
-        }
+        if b.max.x < lo.x || b.min.x > hi.x { continue }
+        if b.max.y < lo.y || b.min.y > hi.y { continue }
+        if b.max.z < lo.z || b.min.z > hi.z { continue }
+        if ray_box_before(from, dir, b.min, b.max, limit) { return false }
     }
     true
 }
@@ -106,28 +110,88 @@ priv fn bot_blocks_height(solid: Solid, y: f32, height: f32) -> bool {
 }
 
 /// New X after moving by `dx`, stopped at any solid in the way.
-priv fn bot_slide_x(solids: Vec<Solid>, p: V3, dx: f32, height: f32) -> f32 {
+priv fn bot_slide_x(g: SolidGrid, solids: Vec<Solid>, p: V3, dx: f32, height: f32) -> f32 {
     let x = p.x + dx
-    for b in solids {
-        if !bot_blocks_height(b, p.y, height) { continue }
-        let r = bot_reach(p.z, b.min.z, b.max.z)
-        if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
-            if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
-            if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if !bot_blocks_height(b, p.y, height) { continue }
+            let r = bot_reach(p.z, b.min.z, b.max.z)
+            if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
+                if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
+                if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+            }
+        }
+    } else {
+        let mask = grid_query(
+            g,
+            std.f32.min(p.x, x) - BOT_RADIUS,
+            std.f32.max(p.x, x) + BOT_RADIUS,
+            p.z - BOT_RADIUS,
+            p.z + BOT_RADIUS,
+        )
+        let w: u64 = 0
+        while w < GRID_WORDS {
+            let bits = mask[w]
+            while bits != 0 {
+                let bit = std.u64.trailing_zeros(bits)
+                bits = bits & (bits - 1u64)
+                let idx = w * 64 + bit
+                if idx < solids.len() {
+                    let b = solids[idx]
+                    if !bot_blocks_height(b, p.y, height) { continue }
+                    let r = bot_reach(p.z, b.min.z, b.max.z)
+                    if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
+                        if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
+                        if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+                    }
+                }
+            }
+            w += 1
         }
     }
     clampf(x, BOT_RADIUS - ARENA, ARENA - BOT_RADIUS)
 }
 
 /// New Z after moving by `dz`, stopped at any solid in the way.
-priv fn bot_slide_z(solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
+priv fn bot_slide_z(g: SolidGrid, solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
     let z = p.z + dz
-    for b in solids {
-        if !bot_blocks_height(b, p.y, height) { continue }
-        let r = bot_reach(p.x, b.min.x, b.max.x)
-        if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
-            if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
-            if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if !bot_blocks_height(b, p.y, height) { continue }
+            let r = bot_reach(p.x, b.min.x, b.max.x)
+            if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
+                if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
+                if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
+            }
+        }
+    } else {
+        let mask = grid_query(
+            g,
+            p.x - BOT_RADIUS,
+            p.x + BOT_RADIUS,
+            std.f32.min(p.z, z) - BOT_RADIUS,
+            std.f32.max(p.z, z) + BOT_RADIUS,
+        )
+        let w: u64 = 0
+        while w < GRID_WORDS {
+            let bits = mask[w]
+            while bits != 0 {
+                let bit = std.u64.trailing_zeros(bits)
+                bits = bits & (bits - 1u64)
+                let idx = w * 64 + bit
+                if idx < solids.len() {
+                    let b = solids[idx]
+                    if !bot_blocks_height(b, p.y, height) { continue }
+                    let r = bot_reach(p.x, b.min.x, b.max.x)
+                    if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
+                        if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
+                        if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
+                    }
+                }
+            }
+            w += 1
         }
     }
     clampf(z, BOT_RADIUS - ARENA, ARENA - BOT_RADIUS)
@@ -135,34 +199,68 @@ priv fn bot_slide_z(solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
 
 /// Probes 1 m ahead along the unit `dir` against solids expanded by the body
 /// radius; false when something would be hit inside that reach.
-priv fn probe_clear(solids: Vec<Solid>, pos: V3, dir: V3) -> bool {
+priv fn probe_clear(g: SolidGrid, solids: Vec<Solid>, pos: V3, dir: V3) -> bool {
     let origin = add(pos, v3(0.0, BOT_PROBE_Y, 0.0))
     let pad = v3(BOT_RADIUS, BOT_RADIUS, BOT_RADIUS)
     let reach = BOT_PROBE_DIST - 0.01
-    for b in solids {
-        if ray_box(origin, dir, sub(b.min, pad), add(b.max, pad)) is .Some(t) {
-            if t < reach { return false }
+    let end = add(origin, scale(dir, reach))
+    let lo = v3(
+        std.f32.min(origin.x, end.x) - BOT_RADIUS,
+        std.f32.min(origin.y, end.y) - BOT_RADIUS,
+        std.f32.min(origin.z, end.z) - BOT_RADIUS,
+    )
+    let hi = v3(
+        std.f32.max(origin.x, end.x) + BOT_RADIUS,
+        std.f32.max(origin.y, end.y) + BOT_RADIUS,
+        std.f32.max(origin.z, end.z) + BOT_RADIUS,
+    )
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if b.max.x < lo.x || b.min.x > hi.x { continue }
+            if b.max.y < lo.y || b.min.y > hi.y { continue }
+            if b.max.z < lo.z || b.min.z > hi.z { continue }
+            if ray_box_before(origin, dir, sub(b.min, pad), add(b.max, pad), reach) { return false }
         }
+        return true
+    }
+    let mask = grid_query(g, lo.x, hi.x, lo.z, hi.z)
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                if b.max.x < lo.x || b.min.x > hi.x { continue }
+                if b.max.y < lo.y || b.min.y > hi.y { continue }
+                if b.max.z < lo.z || b.min.z > hi.z { continue }
+                if ray_box_before(origin, dir, sub(b.min, pad), add(b.max, pad), reach) { return false }
+            }
+        }
+        w += 1
     }
     true
 }
 
 /// The desired unit direction, or the first clear rotated direction
 /// (+0.6, -0.6, +1.2, -1.2, +1.8, -1.8 rad); zero when everything is blocked.
-priv fn avoid_dir(solids: Vec<Solid>, pos: V3, dir: V3) -> V3 {
-    if probe_clear(solids, pos, dir) { return dir }
+priv fn avoid_dir(g: SolidGrid, solids: Vec<Solid>, pos: V3, dir: V3) -> V3 {
+    if probe_clear(g, solids, pos, dir) { return dir }
     let d1 = rotate_y(dir, 0.6)
-    if probe_clear(solids, pos, d1) { return d1 }
+    if probe_clear(g, solids, pos, d1) { return d1 }
     let d2 = rotate_y(dir, 0.0 - 0.6)
-    if probe_clear(solids, pos, d2) { return d2 }
+    if probe_clear(g, solids, pos, d2) { return d2 }
     let d3 = rotate_y(dir, 1.2)
-    if probe_clear(solids, pos, d3) { return d3 }
+    if probe_clear(g, solids, pos, d3) { return d3 }
     let d4 = rotate_y(dir, 0.0 - 1.2)
-    if probe_clear(solids, pos, d4) { return d4 }
+    if probe_clear(g, solids, pos, d4) { return d4 }
     let d5 = rotate_y(dir, 1.8)
-    if probe_clear(solids, pos, d5) { return d5 }
+    if probe_clear(g, solids, pos, d5) { return d5 }
     let d6 = rotate_y(dir, 0.0 - 1.8)
-    if probe_clear(solids, pos, d6) { return d6 }
+    if probe_clear(g, solids, pos, d6) { return d6 }
     v3(0.0, 0.0, 0.0)
 }
 
@@ -219,6 +317,16 @@ priv fn fire_bot_shot(mut s: State, b: Bot) {
         let on_player: bool = false
         let zone: u32 = ZONE_BODY
         for solid in s.solids {
+            let seg_end = add(eye, scale(dir, best_dist))
+            let lo_x = std.f32.min(eye.x, seg_end.x)
+            let hi_x = std.f32.max(eye.x, seg_end.x)
+            let lo_y = std.f32.min(eye.y, seg_end.y)
+            let hi_y = std.f32.max(eye.y, seg_end.y)
+            let lo_z = std.f32.min(eye.z, seg_end.z)
+            let hi_z = std.f32.max(eye.z, seg_end.z)
+            if solid.max.x < lo_x || solid.min.x > hi_x { continue }
+            if solid.max.y < lo_y || solid.min.y > hi_y { continue }
+            if solid.max.z < lo_z || solid.min.z > hi_z { continue }
             if ray_box(eye, dir, solid.min, solid.max) is .Some(t) {
                 if t < best_dist {
                     best_dist = t
@@ -258,18 +366,17 @@ priv fn fire_bot_shot(mut s: State, b: Bot) {
 
 /// Index of the free spawn point farthest from the player.
 pub fn farthest_spawn(s: State) -> u64 {
-    let points = pve_spawn_points()
     let chosen: u64 = 0
     let best: f32 = -1.0
     let found = false
-    for i in 0..points.len() {
+    for i in 0..PVE_SPAWN_COUNT {
         let taken = false
         for j in 0..s.bots.len() {
             let other = s.bots[j]
             if other.alive && other.spawn_at == i.to_u32() { taken = true }
         }
         if taken { continue }
-        let p = points[i]
+        let p = pve_spawn_at(i)
         let dx = p.x - s.player.pos.x
         let dz = p.z - s.player.pos.z
         let d = dx * dx + dz * dz
@@ -281,8 +388,8 @@ pub fn farthest_spawn(s: State) -> u64 {
     }
     if found { return chosen }
     // More respawning bots than spawn points (not expected): ignore occupancy.
-    for i in 0..points.len() {
-        let p = points[i]
+    for i in 0..PVE_SPAWN_COUNT {
+        let p = pve_spawn_at(i)
         let dx = p.x - s.player.pos.x
         let dz = p.z - s.player.pos.z
         let d = dx * dx + dz * dz
@@ -296,6 +403,7 @@ pub fn farthest_spawn(s: State) -> u64 {
 }
 
 pub fn update_bots(mut s: State, dt: f32) {
+    ensure_grid(mut s)
     if s.mode == MODE_HEIST { update_heist_bots(mut s, dt); return }
     for i in 0..s.bots.len() {
         let b = s.bots[i]
@@ -305,8 +413,7 @@ pub fn update_bots(mut s: State, dt: f32) {
             b.respawn_t = std.f32.max(b.respawn_t - dt, 0.0)
             if b.respawn_t <= 0.0 {
                 let at = farthest_spawn(s)
-                let points = pve_spawn_points()
-                s.bots[i] = make_bot(b.id, b.kind, points[at], at.to_u32())
+                s.bots[i] = make_bot(b.id, b.kind, pve_spawn_at(at), at.to_u32())
             } else {
                 s.bots[i] = b
             }
@@ -376,7 +483,7 @@ pub fn update_bots(mut s: State, dt: f32) {
         // Local obstacle avoidance: probe ahead and take the first clear turn.
         if move_speed > 0.0 && length(dir) > 0.001 {
             dir = normalize(dir)
-            let chosen = avoid_dir(s.solids, b.pos, dir)
+            let chosen = avoid_dir(s.grid, s.solids, b.pos, dir)
             if length(chosen) > 0.5 {
                 dir = chosen
             } else {
@@ -394,8 +501,8 @@ pub fn update_bots(mut s: State, dt: f32) {
         b.vel.z = approach(b.vel.z, goal.z, BOT_ACCEL, dt)
         let old = b.pos
         let next = old
-        next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
-        next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+        next.x = bot_slide_x(s.grid, s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+        next.z = bot_slide_z(s.grid, s.solids, next, b.vel.z * dt, BOT_HEIGHT)
         next.y = 0.0
         b.on_ground = true
         b.vel_y = 0.0
@@ -412,9 +519,6 @@ pub fn update_bots(mut s: State, dt: f32) {
             b.pos = next
             b.speed = 0.0
         }
-
-        // Persist aim/movement/ammo state before shot effects touch the state.
-        s.bots[i] = b
 
         // Firing.
         if los && dist <= max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {
@@ -520,7 +624,7 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
             }
             if move_speed > 0.0 && length(dir) > 0.001 {
                 dir = normalize(dir)
-                let chosen = avoid_dir(s.solids, b.pos, dir)
+                let chosen = avoid_dir(s.grid, s.solids, b.pos, dir)
                 if length(chosen) > 0.5 {
                     dir = chosen
                 } else {
@@ -542,8 +646,8 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
             b.vel.z = approach(b.vel.z, goal_vel.z, BOT_ACCEL, dt)
             let old = b.pos
             let next = old
-            next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
-            next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+            next.x = bot_slide_x(s.grid, s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+            next.z = bot_slide_z(s.grid, s.solids, next, b.vel.z * dt, BOT_HEIGHT)
             next.y = b.pos.y
             // Upper-floor bots stay inside the exterior walls/ladder gaps.
             if b.pos.y > 0.5 {
@@ -611,7 +715,7 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
         // Local obstacle avoidance: probe ahead and take the first clear turn.
         if move_speed > 0.0 && length(dir) > 0.001 {
             dir = normalize(dir)
-            let chosen = avoid_dir(s.solids, b.pos, dir)
+            let chosen = avoid_dir(s.grid, s.solids, b.pos, dir)
             if length(chosen) > 0.5 {
                 dir = chosen
             } else {
@@ -629,8 +733,8 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
         b.vel.z = approach(b.vel.z, goal.z, BOT_ACCEL, dt)
         let old = b.pos
         let next = old
-        next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
-        next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+        next.x = bot_slide_x(s.grid, s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+        next.z = bot_slide_z(s.grid, s.solids, next, b.vel.z * dt, BOT_HEIGHT)
         next.y = b.pos.y
         // Upper-floor bots stay inside the exterior walls/ladder gaps.
         if b.pos.y > 0.5 {
@@ -652,9 +756,6 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
             b.pos = next
             b.speed = 0.0
         }
-
-        // Persist aim/movement/ammo state before shot effects touch the state.
-        s.bots[i] = b
 
         // Firing. Heist guards cover the whole site, not just their old short range.
         if los && dist <= heist_max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {

@@ -2,32 +2,43 @@ namespace shooter
 
 // Vector, interpolation, random and ray helpers.
 
+@inline(always)
 pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
 
+@inline(always)
 pub fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
 
+@inline(always)
 pub fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
 
+@inline(always)
 pub fn scale(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
 
+@inline(always)
 pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
 
+@inline(always)
 pub fn cross(a: V3, b: V3) -> V3 {
     v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
 
+@inline(always)
 pub fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
 
 /// Unit vector along `a`, or zero when `a` is (nearly) zero.
+@inline(always)
 pub fn normalize(a: V3) -> V3 {
     let n = length(a)
     if n < 0.000001 { v3(0.0, 0.0, 0.0) } else { scale(a, 1.0 / n) }
 }
 
+@inline(always)
 pub fn lerp(a: V3, b: V3, t: f32) -> V3 { add(a, scale(sub(b, a), t)) }
 
+@inline(always)
 pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
+@inline(always)
 pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
@@ -54,6 +65,7 @@ pub fn rand01(mut seed: u64) -> f32 {
 }
 
 /// Narrows the ray interval `span` (near, far) by one axis slab.
+@inline(always)
 priv fn slab(span: (f32, f32), o: f32, d: f32, lo: f32, hi: f32) -> (f32, f32) {
     if std.f32.abs(d) < 0.00000001 {
         if o < lo || o > hi { return (1.0, 0.0) }
@@ -65,6 +77,7 @@ priv fn slab(span: (f32, f32), o: f32, d: f32, lo: f32, hi: f32) -> (f32, f32) {
 }
 
 /// Distance along the unit `dir` to the box; 0 when `origin` is inside it.
+@inline(always)
 pub fn ray_box(origin: V3, dir: V3, min: V3, max: V3) -> Option<f32> {
     let sx = slab((0.0, std.f32.MAX), origin.x, dir.x, min.x, max.x)
     let sy = slab(sx, origin.y, dir.y, min.y, max.y)
@@ -72,7 +85,20 @@ pub fn ray_box(origin: V3, dir: V3, min: V3, max: V3) -> Option<f32> {
     if sz.0 > sz.1 { .None } else { .Some(sz.0) }
 }
 
+/// True when the ray from `origin` along unit `dir` hits the box at some t in [0, limit).
+@inline(always)
+pub fn ray_box_before(origin: V3, dir: V3, min: V3, max: V3, limit: f32) -> bool {
+    if limit <= 0.0 { return false }
+    let sx = slab((0.0, std.f32.MAX), origin.x, dir.x, min.x, max.x)
+    if sx.0 >= limit || sx.0 > sx.1 { return false }
+    let sy = slab(sx, origin.y, dir.y, min.y, max.y)
+    if sy.0 >= limit || sy.0 > sy.1 { return false }
+    let sz = slab(sy, origin.z, dir.z, min.z, max.z)
+    sz.0 < limit && sz.0 <= sz.1
+}
+
 /// Distance along the unit `dir` to the sphere; 0 when `origin` is inside it.
+@inline(always)
 pub fn ray_sphere(origin: V3, dir: V3, centre: V3, radius: f32) -> Option<f32> {
     let oc = sub(origin, centre)
     let b = dot(oc, dir)

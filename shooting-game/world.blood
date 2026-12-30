@@ -159,11 +159,13 @@ pub fn new_state() -> State {
         queued: false,
         hit_zone: ZONE_BODY,
     }
+    let solids = arena_solids()
+    let grid = build_grid(solids)
     State {
         player,
         cam,
         weapon,
-        solids: arena_solids(),
+        solids,
         ladders: arena_ladders(),
         climb: climb_idle(),
         targets: arena_targets(),
@@ -178,6 +180,7 @@ pub fn new_state() -> State {
         kills: 0,
         deaths: 0,
         heist: heist_idle(),
+        grid,
     }
 }
 
@@ -200,15 +203,46 @@ pub fn gun_muzzle(s: State) -> V3 {
 }
 
 /// Lifts an aimed muzzle over the lip of low cover directly ahead of `raw`.
-priv fn braced_height(solids: Vec<Solid>, raw: V3, dir: V3, y: f32, eye: f32) -> f32 {
+priv fn braced_height(g: SolidGrid, solids: Vec<Solid>, raw: V3, dir: V3, y: f32, eye: f32) -> f32 {
     let lifted = y
-    for b in solids {
-        let lip = b.max.y + BRACE_MARGIN
-        if lip > lifted && lip <= eye + 0.001 {
-            if ray_box(raw, dir, b.min, b.max) is .Some(t) {
-                if t <= BRACE_REACH { lifted = lip }
+    let end = add(raw, scale(dir, BRACE_REACH))
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            let lip = b.max.y + BRACE_MARGIN
+            if lip > lifted && lip <= eye + 0.001 {
+                if ray_box(raw, dir, b.min, b.max) is .Some(t) {
+                    if t <= BRACE_REACH { lifted = lip }
+                }
             }
         }
+        return lifted
+    }
+    let mask = grid_query(
+        g,
+        std.f32.min(raw.x, end.x),
+        std.f32.max(raw.x, end.x),
+        std.f32.min(raw.z, end.z),
+        std.f32.max(raw.z, end.z),
+    )
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                let lip = b.max.y + BRACE_MARGIN
+                if lip > lifted && lip <= eye + 0.001 {
+                    if ray_box(raw, dir, b.min, b.max) is .Some(t) {
+                        if t <= BRACE_REACH { lifted = lip }
+                    }
+                }
+            }
+        }
+        w += 1
     }
     lifted
 }
@@ -228,7 +262,7 @@ pub fn muzzle_at(s: State, yaw: f32) -> V3 {
     if s.cam.aim_t <= 0.01 { return raw }
     let eye = pivot_y + lerpf(0.25, 0.2, aim)
     let dir = forward_of(yaw, 0.0)
-    let lifted = braced_height(s.solids, raw, dir, y, eye)
+    let lifted = braced_height(s.grid, s.solids, raw, dir, y, eye)
     if lifted == y { return raw }
     let raised = add(s.player.pos, v3(0.0, lifted, 0.0))
     add(

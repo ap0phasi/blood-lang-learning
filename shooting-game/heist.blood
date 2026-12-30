@@ -39,7 +39,9 @@ pub fn heist_near_miss(mut s: State, a: V3, b: V3) {
 
 pub fn start_heist(mut s: State) {
     s.mode = MODE_HEIST
-    s.solids = heist_solids()
+    let solids = heist_solids()
+    s.grid = build_grid(solids)
+    s.solids = solids
     s.ladders = heist_ladders()
     s.targets.clear()
     s.tracers.clear()

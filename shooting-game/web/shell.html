@@ -81,6 +81,7 @@ let currentMode = modeFromQuery();
 let heistEnded = false, heistFailed = false;
 
 const held = new Set(), seen = new Set();
+const inputCodes = new Set(), inputDown = new Set();
 const queued = new Map();
 let mouseX = 0, mouseY = 0, wheel = 0, toggleAim = false, dead = false;
 let audio = null;
@@ -204,27 +205,27 @@ document.addEventListener("wheel", e => {
 // Writes the 8 input floats g_frame expects.
 function readInput(into, dt, aspect) {
   const active = demo || locked();
-  const codes = new Set();
-  for (const c of held) codes.add(c);
-  for (const c of seen) codes.add(c);
-  for (const c of queued.keys()) codes.add(c);
-  const downNow = new Set();
+  inputCodes.clear();
+  for (const c of held) inputCodes.add(c);
+  for (const c of seen) inputCodes.add(c);
+  for (const c of queued.keys()) inputCodes.add(c);
+  inputDown.clear();
   if (active) {
-    for (const c of codes) {
+    for (const c of inputCodes) {
       const q = queued.get(c) || 0;
       if (seen.has(c)) {
         // Stay down while held, but leave one frame up before a new press.
-        if (q === 0 && held.has(c)) downNow.add(c);
+        if (q === 0 && held.has(c)) inputDown.add(c);
       } else if (q > 0) {
-        downNow.add(c);
+        inputDown.add(c);
         if (q > 1) queued.set(c, q - 1);
         else queued.delete(c);
       } else if (held.has(c)) {
-        downNow.add(c);
+        inputDown.add(c);
       }
     }
   }
-  const down = (...codes) => active && codes.some(c => downNow.has(c));
+  const down = (...codes) => active && codes.some(c => inputDown.has(c));
   let buttons = 0, x = 0, z = 0, cycle = 0;
   if (active) {
     if (down("Mouse0") || (demo && query.get("fire") === "1")) buttons |= FIRE;
@@ -241,9 +242,16 @@ function readInput(into, dt, aspect) {
     x = down("KeyD") - down("KeyA");
     z = down("KeyW") - down("KeyS");
   }
-  into.set([active ? dt : 0, aspect, mouseX, mouseY, x, z, buttons, cycle]);
+  into[0] = active ? dt : 0;
+  into[1] = aspect;
+  into[2] = mouseX;
+  into[3] = mouseY;
+  into[4] = x;
+  into[5] = z;
+  into[6] = buttons;
+  into[7] = cycle;
   seen.clear();
-  for (const c of downNow) seen.add(c);
+  for (const c of inputDown) seen.add(c);
   if (!active) queued.clear();
   mouseX = mouseY = wheel = 0;
 }
@@ -309,6 +317,14 @@ async function start() {
   }
   const inputAt = alloc(8);
   const vertsAt = alloc(MAX_VERTS * VERT_FLOATS);
+  let cachedBuffer = null, inputFloats = null, vertFloats = null;
+  function refreshViews() {
+    if (e.memory.buffer !== cachedBuffer) {
+      cachedBuffer = e.memory.buffer;
+      inputFloats = new Float32Array(cachedBuffer, inputAt, 8);
+      vertFloats = new Float32Array(cachedBuffer, vertsAt, MAX_VERTS * VERT_FLOATS);
+    }
+  }
 
   const sounds = [];
   const Audio = window.AudioContext || window.webkitAudioContext;
@@ -326,7 +342,7 @@ async function start() {
   }
 
   function playEvents(events) {
-    if (!audio || audio.state !== "running") return;
+    if (!audio || audio.state !== "running" || !events) return;
     sounds.forEach((buffer, kind) => {
       if (!(events & (1 << kind))) return;
       const source = audio.createBufferSource();
@@ -356,11 +372,14 @@ async function start() {
         requestAnimationFrame(frame);
         return;
       }
-      readInput(view(inputAt, 8), dt, width / height);
+      refreshViews();
+      readInput(inputFloats, dt, width / height);
       const count = e.g_frame(game, inputAt, 8, vertsAt, MAX_VERTS * VERT_FLOATS) >>> 0;
       if (!count) throw new Error("The game produced no frame.");
 
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(vertsAt, count * VERT_FLOATS));
+      // g_frame may have grown memory and detached the cached views.
+      refreshViews();
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertFloats.subarray(0, count * VERT_FLOATS));
       gl.drawArrays(gl.TRIANGLES, 0, count);
       const events = e.g_events(game) >>> 0;
       playEvents(events);

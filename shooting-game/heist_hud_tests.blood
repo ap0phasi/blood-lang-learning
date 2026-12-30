@@ -1,9 +1,9 @@
 namespace shooter
 
 priv const HH_FLOATS: u64 = 240_000
-// Captured from the Range and PvE initial frames before the Heist HUD work.
-priv const HH_RANGE_BASELINE: u32 = 12546
-priv const HH_PVE_BASELINE: u32 = 7968
+// Captured from the Range and PvE initial frames (with behind-camera culling).
+priv const HH_RANGE_BASELINE: u32 = 11994
+priv const HH_PVE_BASELINE: u32 = 7416
 
 priv fn hh_input() -> Input {
     Input {

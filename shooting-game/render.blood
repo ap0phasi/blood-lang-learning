@@ -10,6 +10,8 @@ priv const TILE: f32 = 2.5
 priv const FACE_CELL: f32 = 4.0
 priv const AMBIENT: f32 = 0.52
 priv const SUN: f32 = 0.55
+// normalize(v3(0.35, 0.8, 0.5)), precomputed.
+priv const SUN_DIR: V3 = v3(0.34783280, 0.79504639, 0.49690399)
 priv const DISC_SIDES: u64 = 24
 priv const BOARD_HALF: f32 = 0.025
 priv const AIM_PITCH_LIMIT: f32 = 0.8
@@ -71,6 +73,7 @@ priv fn pen_of(cam: Camera, aspect: f32) -> Pen {
     }
 }
 
+@inline(always)
 priv fn put(mut pen: Pen, mut out: [f32], v: Vert) {
     let i = pen.at
     out[i] = v.x
@@ -85,6 +88,7 @@ priv fn put(mut pen: Pen, mut out: [f32], v: Vert) {
 }
 
 /// Writes one triangle, or drops all of it when the buffer is full.
+@inline(always)
 priv fn emit(mut pen: Pen, mut out: [f32], a: Vert, b: Vert, c: Vert) {
     if pen.at + 3 * STRIDE_F32 > out.len() { return }
     put(mut pen, mut out, a)
@@ -93,6 +97,7 @@ priv fn emit(mut pen: Pen, mut out: [f32], a: Vert, b: Vert, c: Vert) {
 }
 
 /// Perspective projection; w is view depth, so the GPU does the clipping.
+@inline(always)
 priv fn project(pen: Pen, p: V3, color: V3, alpha: f32) -> Vert {
     let d = sub(p, pen.eye)
     let w = dot(d, pen.fwd)
@@ -112,28 +117,107 @@ priv fn sky() -> V3 { v3(0.62, 0.72, 0.82) }
 
 priv fn white() -> V3 { v3(1.0, 1.0, 1.0) }
 
+@inline(always)
 priv fn fogged(pen: Pen, p: V3, color: V3) -> V3 {
-    let d = length(sub(p, pen.eye)) / 60.0
-    lerp(color, sky(), 1.0 - std.f32.exp(0.0 - d * d))
+    let v = sub(p, pen.eye)
+    let d2 = dot(v, v) / 3600.0
+    lerp(color, sky(), 1.0 - std.f32.exp(0.0 - d2))
 }
 
 /// Flat directional light plus ambient for a face with unit normal `n`.
+@inline(always)
 priv fn lit(color: V3, n: V3) -> V3 {
-    let sun = normalize(v3(0.35, 0.8, 0.5))
-    scale(color, AMBIENT + SUN * std.f32.max(dot(n, sun), 0.0))
+    scale(color, AMBIENT + SUN * std.f32.max(dot(n, SUN_DIR), 0.0))
+}
+
+/// One opaque world vertex: project `p` with fog on `color`.
+@inline(always)
+priv fn vertex(pen: Pen, p: V3, color: V3) -> Vert {
+    project(pen, p, fogged(pen, p, color), 1.0)
 }
 
 /// Opaque world triangle with per-vertex fog.
 priv fn tri(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, color: V3) {
-    let va = project(pen, a, fogged(pen, a, color), 1.0)
-    let vb = project(pen, b, fogged(pen, b, color), 1.0)
-    let vc = project(pen, c, fogged(pen, c, color), 1.0)
+    let va = vertex(pen, a, color)
+    let vb = vertex(pen, b, color)
+    let vc = vertex(pen, c, color)
+    if (va.w <= 0.0 && vb.w <= 0.0 && vc.w <= 0.0) || (va.w > FAR && vb.w > FAR && vc.w > FAR) { return }
     emit(mut pen, mut out, va, vb, vc)
 }
 
 priv fn quad(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, d: V3, color: V3) {
-    tri(mut pen, mut out, a, b, c, color)
-    tri(mut pen, mut out, a, c, d, color)
+    // Project and fog all four corners together with 128-bit SIMD.
+    let ex = pen.eye.x
+    let ey = pen.eye.y
+    let ez = pen.eye.z
+    let vx = std.simd.f32x4.from_array([a.x - ex, b.x - ex, c.x - ex, d.x - ex])
+    let vy = std.simd.f32x4.from_array([a.y - ey, b.y - ey, c.y - ey, d.y - ey])
+    let vz = std.simd.f32x4.from_array([a.z - ez, b.z - ez, c.z - ez, d.z - ez])
+
+    let wv = std.simd.f32x4.add(
+        std.simd.f32x4.add(
+            std.simd.f32x4.mul(vx, std.simd.f32x4.splat(pen.fwd.x)),
+            std.simd.f32x4.mul(vy, std.simd.f32x4.splat(pen.fwd.y)),
+        ),
+        std.simd.f32x4.mul(vz, std.simd.f32x4.splat(pen.fwd.z)),
+    )
+    let xv = std.simd.f32x4.mul(
+        std.simd.f32x4.add(
+            std.simd.f32x4.add(
+                std.simd.f32x4.mul(vx, std.simd.f32x4.splat(pen.right.x)),
+                std.simd.f32x4.mul(vy, std.simd.f32x4.splat(pen.right.y)),
+            ),
+            std.simd.f32x4.mul(vz, std.simd.f32x4.splat(pen.right.z)),
+        ),
+        std.simd.f32x4.splat(pen.sx),
+    )
+    let yv = std.simd.f32x4.mul(
+        std.simd.f32x4.add(
+            std.simd.f32x4.add(
+                std.simd.f32x4.mul(vx, std.simd.f32x4.splat(pen.up.x)),
+                std.simd.f32x4.mul(vy, std.simd.f32x4.splat(pen.up.y)),
+            ),
+            std.simd.f32x4.mul(vz, std.simd.f32x4.splat(pen.up.z)),
+        ),
+        std.simd.f32x4.splat(pen.sy),
+    )
+    let zv = std.simd.f32x4.div(
+        std.simd.f32x4.sub(
+            std.simd.f32x4.mul(wv, std.simd.f32x4.splat(FAR + NEAR)),
+            std.simd.f32x4.splat(2.0 * FAR * NEAR),
+        ),
+        std.simd.f32x4.splat(FAR - NEAR),
+    )
+    let ws = std.simd.f32x4.to_array(wv)
+    let xs = std.simd.f32x4.to_array(xv)
+    let ys = std.simd.f32x4.to_array(yv)
+    let zs = std.simd.f32x4.to_array(zv)
+
+    let d2v = std.simd.f32x4.div(
+        std.simd.f32x4.add(
+            std.simd.f32x4.add(
+                std.simd.f32x4.mul(vx, vx),
+                std.simd.f32x4.mul(vy, vy),
+            ),
+            std.simd.f32x4.mul(vz, vz),
+        ),
+        std.simd.f32x4.splat(3600.0),
+    )
+    let d2s = std.simd.f32x4.to_array(d2v)
+    let sk = sky()
+    let c0 = lerp(color, sk, 1.0 - std.f32.exp(0.0 - d2s[0]))
+    let c1 = lerp(color, sk, 1.0 - std.f32.exp(0.0 - d2s[1]))
+    let c2 = lerp(color, sk, 1.0 - std.f32.exp(0.0 - d2s[2]))
+    let c3 = lerp(color, sk, 1.0 - std.f32.exp(0.0 - d2s[3]))
+
+    let va = Vert { x: xs[0], y: ys[0], z: zs[0], w: ws[0], r: c0.x, g: c0.y, b: c0.z, a: 1.0 }
+    let vb = Vert { x: xs[1], y: ys[1], z: zs[1], w: ws[1], r: c1.x, g: c1.y, b: c1.z, a: 1.0 }
+    let vc = Vert { x: xs[2], y: ys[2], z: zs[2], w: ws[2], r: c2.x, g: c2.y, b: c2.z, a: 1.0 }
+    let vd = Vert { x: xs[3], y: ys[3], z: zs[3], w: ws[3], r: c3.x, g: c3.y, b: c3.z, a: 1.0 }
+    if (va.w <= 0.0 && vb.w <= 0.0 && vc.w <= 0.0 && vd.w <= 0.0)
+        || (va.w > FAR && vb.w > FAR && vc.w > FAR && vd.w > FAR) { return }
+    emit(mut pen, mut out, va, vb, vc)
+    emit(mut pen, mut out, va, vc, vd)
 }
 
 priv fn cells(len: f32) -> u64 {
@@ -142,6 +226,9 @@ priv fn cells(len: f32) -> u64 {
 
 /// A rectangle given by centre and half edges, split so fog looks right.
 priv fn face(mut pen: Pen, mut out: [f32], centre: V3, u: V3, v: V3, color: V3) {
+    let w = dot(sub(centre, pen.eye), pen.fwd)
+    let radius = length(u) + length(v)
+    if w + radius <= 0.0 || w - radius > FAR { return }
     let nu = cells(2.0 * length(u))
     let nv = cells(2.0 * length(v))
     let du = scale(u, 2.0 / nu.to_f32())
@@ -185,6 +272,10 @@ priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
             let x = i.to_f32() * size - ARENA
             let z = j.to_f32() * size - ARENA
             let color = if (i + j) % 2 == 0 { dark } else { light }
+            let centre = v3(x + size * 0.5, 0.0, z + size * 0.5)
+            let w = dot(sub(centre, pen.eye), pen.fwd)
+            let radius = size * 0.7072
+            if w + radius <= 0.0 || w - radius > FAR { continue }
             quad(
                 mut pen,
                 mut out,
@@ -201,10 +292,14 @@ priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
 priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
     for b in solids {
         let half = scale(sub(b.max, b.min), 0.5)
+        let centre = add(b.min, half)
+        let w = dot(sub(centre, pen.eye), pen.fwd)
+        let radius = length(half)
+        if w + radius <= 0.0 || w - radius > FAR { continue }
         cuboid(
             mut pen,
             mut out,
-            add(b.min, half),
+            centre,
             v3(half.x, 0.0, 0.0),
             v3(0.0, half.y, 0.0),
             v3(0.0, 0.0, half.z),
@@ -262,6 +357,11 @@ priv fn draw_ladder(mut pen: Pen, mut out: [f32], l: Ladder) {
 
 priv fn draw_ladders(mut pen: Pen, mut out: [f32], ladders: Vec<Ladder>) {
     for l in ladders {
+        let mid = v3(l.base.x, (l.base.y + l.top + LADDER_RUN_OVER) * 0.5, l.base.z)
+        let hh = (l.top + LADDER_RUN_OVER - l.base.y) * 0.5
+        let radius = std.f32.abs(hh) + 1.2
+        let w = dot(sub(mid, pen.eye), pen.fwd)
+        if w + radius <= 0.0 || w - radius > FAR { continue }
         draw_ladder(mut pen, mut out, l)
     }
 }
@@ -274,13 +374,21 @@ priv fn rim(centre: V3, u: V3, v: V3, radius: f32, i: u64) -> V3 {
 
 /// A flat ring (a disc when `inner` is 0).
 priv fn ring(mut pen: Pen, mut out: [f32], c: V3, u: V3, v: V3, inner: f32, outer: f32, color: V3) {
-    for i in 0..DISC_SIDES {
-        let a = rim(c, u, v, outer, i)
-        let b = rim(c, u, v, outer, i + 1)
-        if inner <= 0.0 {
-            tri(mut pen, mut out, c, a, b, color)
-        } else {
-            quad(mut pen, mut out, rim(c, u, v, inner, i), a, b, rim(c, u, v, inner, i + 1), color)
+    let outer_a = rim(c, u, v, outer, 0)
+    if inner <= 0.0 {
+        for i in 0..DISC_SIDES {
+            let outer_b = rim(c, u, v, outer, i + 1)
+            tri(mut pen, mut out, c, outer_a, outer_b, color)
+            outer_a = outer_b
+        }
+    } else {
+        let inner_a = rim(c, u, v, inner, 0)
+        for i in 0..DISC_SIDES {
+            let outer_b = rim(c, u, v, outer, i + 1)
+            let inner_b = rim(c, u, v, inner, i + 1)
+            quad(mut pen, mut out, inner_a, outer_a, outer_b, inner_b, color)
+            outer_a = outer_b
+            inner_a = inner_b
         }
     }
 }
@@ -354,13 +462,17 @@ priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
     let flash: f32 = if t.flash_t > 0.0 { 0.85 } else { 0.0 }
     let cyan = v3(0.15, 0.85, 0.95)
     for i in 0..8 {
+        let a = globe(i, 0)
+        let d = globe(i + 1, 0)
         for j in 0..12 {
-            let a = globe(i, j)
             let b = globe(i, j + 1)
             let c = globe(i + 1, j + 1)
-            let d = globe(i + 1, j)
             let n = normalize(add(add(a, b), add(c, d)))
-            if dot(n, sub(pen.eye, add(t.pos, scale(n, t.radius)))) <= 0.0 { continue }
+            if dot(n, sub(pen.eye, add(t.pos, scale(n, t.radius)))) <= 0.0 {
+                a = b
+                d = c
+                continue
+            }
             let color = lerp(lit(cyan, n), white(), flash)
             quad(
                 mut pen,
@@ -371,12 +483,17 @@ priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
                 add(t.pos, scale(d, t.radius)),
                 color,
             )
+            a = b
+            d = c
         }
     }
 }
 
 priv fn draw_targets(mut pen: Pen, mut out: [f32], targets: Vec<Target>) {
     for t in targets {
+        let w = dot(sub(t.pos, pen.eye), pen.fwd)
+        let radius = t.radius + t.pos.y + 0.8
+        if w + radius <= 0.0 || w - radius > FAR { continue }
         if t.kind == 0 {
             draw_board(mut pen, mut out, t)
         } else {
@@ -898,46 +1015,73 @@ priv fn bot_fall(b: Bot) -> f32 {
     s * std.f32.PI * 0.5 * 0.96
 }
 
-/// Rotates a bot-local vector (x right, y up, z forward) by stun, fall and
-/// body_yaw into world space.
-priv fn bot_rot(b: Bot, time: f32, v: V3) -> V3 {
+/// Cached roll/pitch/yaw basis for one bot at one frame.
+@derive(Copy)
+priv struct BotBasis {
+    cr: f32
+    sr: f32
+    cf: f32
+    sf: f32
+    cy: f32
+    sy: f32
+}
+
+/// Precomputes the bot's rotation trig once per draw.
+priv fn bot_basis(b: Bot, time: f32) -> BotBasis {
     let roll = bot_roll(b, time)
     let cr = std.f32.cos(roll)
     let sr = std.f32.sin(roll)
-    let x1 = v.x * cr - v.y * sr
-    let y1 = v.x * sr + v.y * cr
-    let z1 = v.z
     // Negative pitch hunches forward while stunned; positive topples backward.
     let pitch = bot_fall(b) - bot_hunch(b)
     let cf = std.f32.cos(pitch)
     let sf = std.f32.sin(pitch)
-    let y2 = y1 * cf + z1 * sf
-    let z2 = 0.0 - y1 * sf + z1 * cf
     let cy = std.f32.cos(b.body_yaw)
     let sy = std.f32.sin(b.body_yaw)
-    v3(x1 * cy + z2 * sy, y2, x1 * sy - z2 * cy)
+    BotBasis { cr: cr, sr: sr, cf: cf, sf: sf, cy: cy, sy: sy }
+}
+
+/// Rotates a bot-local vector by a precomputed basis.
+priv fn bot_basis_rot(q: BotBasis, v: V3) -> V3 {
+    let x1 = v.x * q.cr - v.y * q.sr
+    let y1 = v.x * q.sr + v.y * q.cr
+    let z1 = v.z
+    let y2 = y1 * q.cf + z1 * q.sf
+    let z2 = 0.0 - y1 * q.sf + z1 * q.cf
+    v3(x1 * q.cy + z2 * q.sy, y2, x1 * q.sy - z2 * q.cy)
+}
+
+/// Rotates a bot-local vector (x right, y up, z forward) by stun, fall and
+/// body_yaw into world space.
+priv fn bot_rot(b: Bot, time: f32, v: V3) -> V3 {
+    bot_basis_rot(bot_basis(b, time), v)
+}
+
+/// A bot-local offset to world space, pivoting low so a fallen body rests on
+/// the floor.
+priv fn bot_point_q(b: Bot, q: BotBasis, local: V3) -> V3 {
+    let pivot = v3(0.0, 0.15, 0.0)
+    let rel = sub(local, pivot)
+    add(b.pos, add(pivot, bot_basis_rot(q, rel)))
 }
 
 /// A bot-local offset to world space, pivoting low so a fallen body rests on
 /// the floor.
 priv fn bot_point(b: Bot, time: f32, local: V3) -> V3 {
-    let pivot = v3(0.0, 0.15, 0.0)
-    let rel = sub(local, pivot)
-    add(b.pos, add(pivot, bot_rot(b, time, rel)))
+    bot_point_q(b, bot_basis(b, time), local)
 }
 
 /// A box in the bot's frame, rotated by stun/fall.
-priv fn bot_part(mut pen: Pen, mut out: [f32], b: Bot, time: f32, at: V3, half: V3, color: V3) {
-    let c = bot_point(b, time, at)
-    let ax = bot_rot(b, time, v3(half.x, 0.0, 0.0))
-    let ay = bot_rot(b, time, v3(0.0, half.y, 0.0))
-    let az = bot_rot(b, time, v3(0.0, 0.0, half.z))
+priv fn bot_part(mut pen: Pen, mut out: [f32], b: Bot, time: f32, q: BotBasis, at: V3, half: V3, color: V3) {
+    let c = bot_point_q(b, q, at)
+    let ax = bot_basis_rot(q, v3(half.x, 0.0, 0.0))
+    let ay = bot_basis_rot(q, v3(0.0, half.y, 0.0))
+    let az = bot_basis_rot(q, v3(0.0, 0.0, half.z))
     cuboid(mut pen, mut out, c, ax, ay, az, color, scale(color, 1.1))
 }
 
 /// A square-section limb between two bot-local points.
-priv fn bot_limb(mut pen: Pen, mut out: [f32], b: Bot, time: f32, from: V3, to: V3, half: f32, color: V3) {
-    limb(mut pen, mut out, bot_point(b, time, from), bot_point(b, time, to), half, color)
+priv fn bot_limb(mut pen: Pen, mut out: [f32], b: Bot, time: f32, q: BotBasis, from: V3, to: V3, half: f32, color: V3) {
+    limb(mut pen, mut out, bot_point_q(b, q, from), bot_point_q(b, q, to), half, color)
 }
 
 /// A bot leg with a straight swing and a small forward knee bend.
@@ -946,6 +1090,7 @@ priv fn bot_leg(
     mut out: [f32],
     b: Bot,
     time: f32,
+    q: BotBasis,
     x: f32,
     angle: f32,
     trousers: V3,
@@ -956,15 +1101,15 @@ priv fn bot_leg(
     let ankle = add(hip, scale(swing, 0.86))
     let mid = scale(add(hip, ankle), 0.5)
     let knee = add(mid, v3(0.0, 0.0, 0.06))
-    let r = bot_rot(b, time, v3(1.0, 0.0, 0.0))
-    bone(mut pen, mut out, bot_point(b, time, hip), bot_point(b, time, knee), r, 0.10, 0.11, trousers)
-    bone(mut pen, mut out, bot_point(b, time, knee), bot_point(b, time, ankle), r, 0.10, 0.11, trousers)
-    bot_part(mut pen, mut out, b, time, add(ankle, v3(0.0, 0.0, 0.04)), v3(0.11, 0.06, 0.16), boot)
+    let r = bot_basis_rot(q, v3(1.0, 0.0, 0.0))
+    bone(mut pen, mut out, bot_point_q(b, q, hip), bot_point_q(b, q, knee), r, 0.10, 0.11, trousers)
+    bone(mut pen, mut out, bot_point_q(b, q, knee), bot_point_q(b, q, ankle), r, 0.10, 0.11, trousers)
+    bot_part(mut pen, mut out, b, time, q, add(ankle, v3(0.0, 0.0, 0.04)), v3(0.11, 0.06, 0.16), boot)
 }
 
 /// Both arms and the weapon, pointing along body_yaw/aim_pitch; drooping
 /// while stunned.
-priv fn bot_arms(mut pen: Pen, mut out: [f32], b: Bot, time: f32, look: BotLook) {
+priv fn bot_arms(mut pen: Pen, mut out: [f32], b: Bot, time: f32, q: BotBasis, look: BotLook) {
     let stun: f32 = if b.alive { clampf(b.stun_t / BOT_STUN, 0.0, 1.0) } else { 0.0 }
     let aim = v3(0.0, std.f32.sin(b.aim_pitch), std.f32.cos(b.aim_pitch))
     let droop = v3(0.0, 0.0 - 0.75, 0.55)
@@ -979,67 +1124,70 @@ priv fn bot_arms(mut pen: Pen, mut out: [f32], b: Bot, time: f32, look: BotLook)
         let tip = add(v3(0.20, 1.32 - drop, 0.34), scale(dir, 0.28))
         let slide_rear = sub(tip, scale(dir, 0.24))
         let slide_front = sub(tip, scale(dir, 0.04))
-        bot_limb(mut pen, mut out, b, time, slide_rear, slide_front, 0.036, metal)
-        bot_limb(mut pen, mut out, b, time, slide_front, tip, 0.018, metal)
+        bot_limb(mut pen, mut out, b, time, q, slide_rear, slide_front, 0.036, metal)
+        bot_limb(mut pen, mut out, b, time, q, slide_front, tip, 0.018, metal)
         let up = v3(0.0, 1.0, 0.0)
         let grip_top = sub(tip, scale(dir, 0.20))
         let grip_bottom = add(grip_top, add(scale(up, 0.0 - 0.14), scale(dir, 0.0 - 0.03)))
-        bot_limb(mut pen, mut out, b, time, grip_bottom, grip_top, 0.036, v3(0.26, 0.17, 0.10))
+        bot_limb(mut pen, mut out, b, time, q, grip_bottom, grip_top, 0.036, v3(0.26, 0.17, 0.10))
         let grip_hand = add(grip_top, scale(up, 0.0 - 0.10))
         let hand_side = add(grip_hand, v3(0.02, 0.0, 0.0))
         let hand_other = add(grip_hand, v3(0.0 - 0.06, 0.0, 0.0))
-        bot_limb(mut pen, mut out, b, time, shoulder_r, sub(hand_side, scale(dir, 0.03)), 0.05, jacket)
-        bot_limb(mut pen, mut out, b, time, shoulder_l, sub(hand_other, scale(dir, 0.03)), 0.05, jacket)
-        bot_limb(mut pen, mut out, b, time, sub(hand_side, scale(dir, 0.05)), add(hand_side, scale(dir, 0.05)), 0.058, skin)
-        bot_limb(mut pen, mut out, b, time, sub(hand_other, scale(dir, 0.05)), add(hand_other, scale(dir, 0.05)), 0.052, skin)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_r, sub(hand_side, scale(dir, 0.03)), 0.05, jacket)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_l, sub(hand_other, scale(dir, 0.03)), 0.05, jacket)
+        bot_limb(mut pen, mut out, b, time, q, sub(hand_side, scale(dir, 0.05)), add(hand_side, scale(dir, 0.05)), 0.058, skin)
+        bot_limb(mut pen, mut out, b, time, q, sub(hand_other, scale(dir, 0.05)), add(hand_other, scale(dir, 0.05)), 0.052, skin)
     } else if b.kind == SHOTGUN {
         let tip = add(v3(0.22, 1.32 - drop, 0.30), scale(dir, 0.62))
         let up = v3(0.0, 1.0, 0.0)
         let wood = v3(0.44, 0.26, 0.12)
-        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.50)), tip, 0.034, metal)
-        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.74)), sub(tip, scale(dir, 0.44)), 0.055, metal)
-        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 1.02)), sub(tip, scale(dir, 0.70)), 0.052, wood)
+        bot_limb(mut pen, mut out, b, time, q, sub(tip, scale(dir, 0.50)), tip, 0.034, metal)
+        bot_limb(mut pen, mut out, b, time, q, sub(tip, scale(dir, 0.74)), sub(tip, scale(dir, 0.44)), 0.055, metal)
+        bot_limb(mut pen, mut out, b, time, q, sub(tip, scale(dir, 1.02)), sub(tip, scale(dir, 0.70)), 0.052, wood)
         let pump = add(sub(tip, scale(dir, 0.24)), scale(up, 0.0 - 0.07))
-        bot_limb(mut pen, mut out, b, time, sub(pump, scale(dir, 0.13)), add(pump, scale(dir, 0.13)), 0.048, wood)
+        bot_limb(mut pen, mut out, b, time, q, sub(pump, scale(dir, 0.13)), add(pump, scale(dir, 0.13)), 0.048, wood)
         let grip_hand = add(sub(tip, scale(dir, 0.63)), scale(up, 0.0 - 0.04))
         let pump_hand = add(pump, scale(up, 0.0 - 0.01))
-        bot_limb(mut pen, mut out, b, time, shoulder_r, grip_hand, 0.07, jacket)
-        bot_limb(mut pen, mut out, b, time, shoulder_l, pump_hand, 0.07, jacket)
-        bot_limb(mut pen, mut out, b, time, sub(grip_hand, scale(dir, 0.05)), add(grip_hand, scale(dir, 0.05)), 0.065, skin)
-        bot_limb(mut pen, mut out, b, time, sub(pump_hand, scale(dir, 0.05)), add(pump_hand, scale(dir, 0.05)), 0.06, skin)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_r, grip_hand, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_l, pump_hand, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, q, sub(grip_hand, scale(dir, 0.05)), add(grip_hand, scale(dir, 0.05)), 0.065, skin)
+        bot_limb(mut pen, mut out, b, time, q, sub(pump_hand, scale(dir, 0.05)), add(pump_hand, scale(dir, 0.05)), 0.06, skin)
     } else {
         let tip = add(v3(0.24, 1.32 - drop, 0.30), scale(dir, 0.52))
         let grip = sub(tip, scale(dir, 0.5))
         let hold = sub(tip, scale(dir, 0.24))
-        bot_limb(mut pen, mut out, b, time, shoulder_r, grip, 0.07, jacket)
-        bot_limb(mut pen, mut out, b, time, shoulder_l, sub(hold, v3(0.07, 0.0, 0.0)), 0.07, jacket)
-        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.75)), sub(tip, scale(dir, 0.22)), 0.045, metal)
-        bot_limb(mut pen, mut out, b, time, sub(tip, scale(dir, 0.22)), tip, 0.022, metal)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_r, grip, 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, q, shoulder_l, sub(hold, v3(0.07, 0.0, 0.0)), 0.07, jacket)
+        bot_limb(mut pen, mut out, b, time, q, sub(tip, scale(dir, 0.75)), sub(tip, scale(dir, 0.22)), 0.045, metal)
+        bot_limb(mut pen, mut out, b, time, q, sub(tip, scale(dir, 0.22)), tip, 0.022, metal)
         let mag = sub(tip, scale(dir, 0.38))
-        bot_limb(mut pen, mut out, b, time, mag, sub(mag, v3(0.0, 0.17, 0.0)), 0.03, metal)
-        bot_limb(mut pen, mut out, b, time, sub(grip, scale(dir, 0.05)), add(grip, scale(dir, 0.05)), 0.065, skin)
-        bot_limb(mut pen, mut out, b, time, sub(hold, scale(dir, 0.05)), add(hold, scale(dir, 0.05)), 0.06, skin)
+        bot_limb(mut pen, mut out, b, time, q, mag, sub(mag, v3(0.0, 0.17, 0.0)), 0.03, metal)
+        bot_limb(mut pen, mut out, b, time, q, sub(grip, scale(dir, 0.05)), add(grip, scale(dir, 0.05)), 0.065, skin)
+        bot_limb(mut pen, mut out, b, time, q, sub(hold, scale(dir, 0.05)), add(hold, scale(dir, 0.05)), 0.06, skin)
     }
 }
 
 /// One bot: hidden while dead and waiting to respawn, falling during down_t.
 priv fn draw_bot(mut pen: Pen, mut out: [f32], b: Bot, time: f32) {
     if !b.alive && b.down_t <= 0.0 { return }
+    let w = dot(sub(b.pos, pen.eye), pen.fwd)
+    if w + 3.0 <= 0.0 || w - 3.0 > FAR { return }
     let look = bot_look(b)
+    let q = bot_basis(b, time)
     let swing: f32 = if b.alive && b.speed > 0.2 { 0.6 * std.f32.sin(b.walk_phase) } else { 0.0 }
-    bot_leg(mut pen, mut out, b, time, 0.12, swing, look.trousers, look.boot)
-    bot_leg(mut pen, mut out, b, time, 0.0 - 0.12, 0.0 - swing, look.trousers, look.boot)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 0.94, 0.0), v3(0.22, 0.05, 0.135), look.belt)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.245, 0.0), v3(0.24, 0.255, 0.13), look.jacket)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.25, 0.0 - 0.18), v3(0.14, 0.16, 0.06), look.pack)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.27, 0.135), v3(0.16, 0.15, 0.025), look.pack)
-    bot_part(mut pen, mut out, b, time, v3(0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
-    bot_part(mut pen, mut out, b, time, v3(0.0 - 0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.54, 0.0), v3(0.07, 0.035, 0.07), look.skin)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.69, 0.0), v3(0.145, 0.12, 0.145), look.helmet)
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.825, 0.0 - 0.01), v3(0.05, 0.025, 0.14), scale(look.helmet, 0.8))
-    bot_part(mut pen, mut out, b, time, v3(0.0, 1.70, 0.14), v3(0.115, 0.045, 0.025), look.visor)
-    bot_arms(mut pen, mut out, b, time, look)
+    bot_leg(mut pen, mut out, b, time, q, 0.12, swing, look.trousers, look.boot)
+    bot_leg(mut pen, mut out, b, time, q, 0.0 - 0.12, 0.0 - swing, look.trousers, look.boot)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 0.94, 0.0), v3(0.22, 0.05, 0.135), look.belt)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.245, 0.0), v3(0.24, 0.255, 0.13), look.jacket)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.25, 0.0 - 0.18), v3(0.14, 0.16, 0.06), look.pack)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.27, 0.135), v3(0.16, 0.15, 0.025), look.pack)
+    bot_part(mut pen, mut out, b, time, q, v3(0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
+    bot_part(mut pen, mut out, b, time, q, v3(0.0 - 0.30, 1.46, 0.0), v3(0.075, 0.065, 0.11), scale(look.jacket, 0.85))
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.54, 0.0), v3(0.07, 0.035, 0.07), look.skin)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.69, 0.0), v3(0.145, 0.12, 0.145), look.helmet)
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.825, 0.0 - 0.01), v3(0.05, 0.025, 0.14), scale(look.helmet, 0.8))
+    bot_part(mut pen, mut out, b, time, q, v3(0.0, 1.70, 0.14), v3(0.115, 0.045, 0.025), look.visor)
+    bot_arms(mut pen, mut out, b, time, q, look)
 }
 
 priv fn draw_bots(mut pen: Pen, mut out: [f32], bots: Vec<Bot>, time: f32) {
@@ -1049,40 +1197,76 @@ priv fn draw_bots(mut pen: Pen, mut out: [f32], bots: Vec<Bot>, time: f32) {
 }
 
 /// Height of the floor or highest solid top directly below `p`.
-priv fn ground_under(solids: Vec<Solid>, p: V3) -> f32 {
+priv fn ground_under(g: SolidGrid, solids: Vec<Solid>, p: V3) -> f32 {
     let top: f32 = 0.0
-    for b in solids {
-        if p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z { continue }
-        if b.max.y <= p.y + 0.01 { top = std.f32.max(top, b.max.y) }
+    if !grid_ok(g) {
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z { continue }
+            if b.max.y <= p.y + 0.01 { top = std.f32.max(top, b.max.y) }
+        }
+        return top
+    }
+    let mask = grid_query(g, p.x, p.x, p.z, p.z)
+    let w: u64 = 0
+    while w < GRID_WORDS {
+        let bits = mask[w]
+        while bits != 0 {
+            let bit = std.u64.trailing_zeros(bits)
+            bits = bits & (bits - 1u64)
+            let idx = w * 64 + bit
+            if idx < solids.len() {
+                let b = solids[idx]
+                if p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z { continue }
+                if b.max.y <= p.y + 0.01 { top = std.f32.max(top, b.max.y) }
+            }
+        }
+        w += 1
     }
     top
 }
 
 /// A soft dark disc on whatever is below `p`, fainter the higher `p` is.
-priv fn shadow(mut pen: Pen, mut out: [f32], solids: Vec<Solid>, p: V3, radius: f32) {
-    let ground = ground_under(solids, p)
+priv fn shadow(mut pen: Pen, mut out: [f32], g: SolidGrid, solids: Vec<Solid>, p: V3, radius: f32) {
+    let ground = ground_under(g, solids, p)
     let fade = clampf(1.0 - (p.y - ground) / 6.0, 0.25, 1.0)
     let centre = v3(p.x, ground + 0.015, p.z)
     let black = v3(0.0, 0.0, 0.0)
     let x = v3(1.0, 0.0, 0.0)
     let z = v3(0.0, 0.0, 1.0)
+    let prev = rim(centre, x, z, radius, 0)
     for i in 0..DISC_SIDES {
         let a = project(pen, centre, black, 0.55 * fade)
-        let b = project(pen, rim(centre, x, z, radius, i), black, 0.0)
-        let c = project(pen, rim(centre, x, z, radius, i + 1), black, 0.0)
+        let b = project(pen, prev, black, 0.0)
+        let next = rim(centre, x, z, radius, i + 1)
+        let c = project(pen, next, black, 0.0)
         emit(mut pen, mut out, a, b, c)
+        prev = next
     }
 }
 
+priv fn shadow_in_view(pen: Pen, p: V3, radius: f32) -> bool {
+    let g0 = v3(p.x, 0.0, p.z)
+    let w0 = dot(sub(g0, pen.eye), pen.fwd)
+    !(w0 + radius + p.y <= 0.0 || w0 - radius - p.y > FAR)
+}
+
 priv fn draw_shadows(mut pen: Pen, mut out: [f32], s: State) {
-    shadow(mut pen, mut out, s.solids, s.player.pos, 0.6)
+    if shadow_in_view(pen, s.player.pos, 0.6) {
+        shadow(mut pen, mut out, s.grid, s.solids, s.player.pos, 0.6)
+    }
     for t in s.targets {
         if t.kind == 1 && t.down_t > 0.0 { continue }
-        shadow(mut pen, mut out, s.solids, t.pos, t.radius * 1.1)
+        let radius = t.radius * 1.1
+        if shadow_in_view(pen, t.pos, radius) {
+            shadow(mut pen, mut out, s.grid, s.solids, t.pos, radius)
+        }
     }
     for b in s.bots {
         if b.alive || b.down_t > 0.0 {
-            shadow(mut pen, mut out, s.solids, b.pos, 0.55)
+            if shadow_in_view(pen, b.pos, 0.55) {
+                shadow(mut pen, mut out, s.grid, s.solids, b.pos, 0.55)
+            }
         }
     }
 }

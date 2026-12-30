@@ -259,4 +259,5 @@ pub struct State {
     kills: u32
     deaths: u32
     heist: Heist
+    grid: SolidGrid
 }
