@@ -150,8 +150,8 @@ priv fn shoulder_range(side: f32) -> State {
         flash_t: 0.0,
     })
     s.solids.push(Solid {
-        min: v3(0.38, 0.0, 12.5),
-        max: v3(0.65, 3.0, 13.5),
+        min: v3(0.5, 0.0, 12.5),
+        max: v3(1.0, 3.0, 13.5),
         color: v3(0.5, 0.5, 0.5),
     })
     s
@@ -206,7 +206,7 @@ priv fn crate_range() -> State {
     s
 }
 
-test "a 1.1 m crate blocks a crouched shot but not a standing one" {
+test "aiming clears a low crate that still blocks crouched hip fire" {
     let stand = crate_range()
     let input = pose()
     input.aim = true
@@ -216,17 +216,188 @@ test "a 1.1 m crate blocks a crouched shot but not a standing one" {
     assert (stand.events & EV_HIT) != 0
     assert stand.targets[0].hp == 0
 
-    let low = crate_range()
+    let low_aim = crate_range()
     let crouched = pose()
     crouched.aim = true
     crouched.crouch = true
-    stance_advance(mut low, crouched, 1)
+    stance_advance(mut low_aim, crouched, 1)
     crouched.crouch = false
-    stance_advance(mut low, crouched, 30)
-    assert stance_near(low.player.crouch_t, 1.0)
+    stance_advance(mut low_aim, crouched, 30)
+    assert stance_near(low_aim.player.crouch_t, 1.0)
     crouched.fire = true
-    stance_advance(mut low, crouched, 1)
-    assert (low.events & EV_SHOT) != 0
-    assert (low.events & EV_HIT) == 0
-    assert low.targets[0].hp == 1
+    stance_advance(mut low_aim, crouched, 1)
+    assert (low_aim.events & EV_HIT) != 0
+    assert low_aim.targets[0].hp == 0
+
+    let low_hip = crate_range()
+    let hip = pose()
+    hip.crouch = true
+    stance_advance(mut low_hip, hip, 1)
+    hip.crouch = false
+    stance_advance(mut low_hip, hip, 30)
+    assert stance_near(low_hip.player.crouch_t, 1.0)
+    hip.fire = true
+    stance_advance(mut low_hip, hip, 1)
+    assert (low_hip.events & EV_SHOT) != 0
+    assert (low_hip.events & EV_HIT) == 0
+    assert low_hip.targets[0].hp == 1
+}
+
+test "aiming shoulders the muzzle toward the camera side and eye line" {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let input = pose()
+    stance_advance(mut s, input, 30)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, 0.3)
+    assert stance_near(muzzle_pos(s).y, 1.35)
+
+    input.aim = true
+    stance_advance(mut s, input, 30)
+    assert stance_near(s.cam.aim_t, 1.0)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, 0.62)
+    assert stance_near(muzzle_pos(s).y, 1.6)
+
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    input.crouch = false
+    stance_advance(mut s, input, 30)
+    assert stance_near(s.player.crouch_t, 1.0)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, 0.62)
+    assert stance_near(muzzle_pos(s).y, 1.15)
+}
+
+test "aiming braces the muzzle over low cover within reach" {
+    let low = crate_range()
+    low.solids[0].max.y = 1.25
+    let crouch_aim = pose()
+    crouch_aim.aim = true
+    crouch_aim.crouch = true
+    stance_advance(mut low, crouch_aim, 1)
+    crouch_aim.crouch = false
+    stance_advance(mut low, crouch_aim, 30)
+    assert stance_near(low.player.crouch_t, 1.0)
+    assert stance_near(muzzle_pos(low).y, 1.31)
+    assert muzzle_pos(low).y > low.solids[0].max.y
+
+    let tall = crate_range()
+    tall.solids[0].max.y = 1.62
+    let stand_aim = pose()
+    stand_aim.aim = true
+    stance_advance(mut tall, stand_aim, 30)
+    assert stance_near(tall.cam.aim_t, 1.0)
+    assert stance_near(muzzle_pos(tall).y, 1.68)
+
+    let high = crate_range()
+    high.solids[0].max.y = 2.0
+    let high_aim = pose()
+    high_aim.aim = true
+    high_aim.crouch = true
+    stance_advance(mut high, high_aim, 1)
+    high_aim.crouch = false
+    stance_advance(mut high, high_aim, 30)
+    assert stance_near(high.player.crouch_t, 1.0)
+    assert stance_near(muzzle_pos(high).y, 1.15)
+
+    let far = crate_range()
+    far.solids[0].max.y = 1.25
+    far.solids[0].min.z = 13.0
+    far.solids[0].max.z = 13.4
+    let far_aim = pose()
+    far_aim.aim = true
+    far_aim.crouch = true
+    stance_advance(mut far, far_aim, 1)
+    far_aim.crouch = false
+    stance_advance(mut far, far_aim, 30)
+    assert stance_near(far.player.crouch_t, 1.0)
+    assert stance_near(muzzle_pos(far).y, 1.15)
+
+    let hip = crate_range()
+    hip.solids[0].max.y = 1.25
+    let hip_fire = pose()
+    hip_fire.crouch = true
+    stance_advance(mut hip, hip_fire, 1)
+    hip_fire.crouch = false
+    stance_advance(mut hip, hip_fire, 30)
+    assert stance_near(hip.player.crouch_t, 1.0)
+    assert hip.cam.aim_t < 0.01
+    assert stance_near(muzzle_pos(hip).y, 0.95)
+}
+
+test "braced crouched aim hits over a 1.25 m crate" {
+    let s = crate_range()
+    s.solids[0].max.y = 1.25
+    let input = pose()
+    input.aim = true
+    input.crouch = true
+    stance_advance(mut s, input, 1)
+    input.crouch = false
+    stance_advance(mut s, input, 30)
+    assert stance_near(s.player.crouch_t, 1.0)
+    assert stance_near(s.cam.aim_t, 1.0)
+    input.fire = true
+    stance_advance(mut s, input, 1)
+    assert (s.events & EV_SHOT) != 0
+    assert (s.events & EV_HIT) != 0
+    assert s.targets[0].hp == 0
+}
+
+test "drawn gun tucks on the shoulder line while the ballistic muzzle shifts" {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    let input = pose()
+    stance_advance(mut s, input, 30)
+    assert stance_near(gun_muzzle(s).x - s.player.pos.x, 0.30)
+    assert stance_near(length(sub(gun_muzzle(s), muzzle_pos(s))), 0.0)
+
+    input.aim = true
+    stance_advance(mut s, input, 30)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, 0.62)
+    assert stance_near(gun_muzzle(s).x - s.player.pos.x, 0.30)
+    assert stance_near(gun_muzzle(s).y, 1.6)
+
+    input.fire = true
+    stance_advance(mut s, input, 1)
+    assert s.tracers.len() >= 1
+    assert stance_near(s.tracers[0].a.x - s.player.pos.x, 0.3)
+    input.fire = false
+
+    input.swap = true
+    stance_advance(mut s, input, 30)
+    assert stance_near(gun_muzzle(s).x - s.player.pos.x, -0.30)
+    assert stance_near(muzzle_pos(s).x - s.player.pos.x, -0.62)
+
+    let crouched = new_state()
+    crouched.solids.clear()
+    crouched.targets.clear()
+    let crouch_aim = pose()
+    crouch_aim.aim = true
+    crouch_aim.crouch = true
+    stance_advance(mut crouched, crouch_aim, 1)
+    crouch_aim.crouch = false
+    stance_advance(mut crouched, crouch_aim, 30)
+    assert stance_near(crouched.player.crouch_t, 1.0)
+    assert stance_near(gun_muzzle(crouched).y, 1.15)
+    assert stance_near(gun_muzzle(crouched).x - crouched.player.pos.x, 0.30)
+
+    let low = crate_range()
+    low.solids[0].max.y = 1.25
+    let low_aim = pose()
+    low_aim.aim = true
+    low_aim.crouch = true
+    stance_advance(mut low, low_aim, 1)
+    low_aim.crouch = false
+    stance_advance(mut low, low_aim, 30)
+    assert stance_near(low.player.crouch_t, 1.0)
+    assert stance_near(gun_muzzle(low).y, 1.31)
+    assert stance_near(gun_muzzle(low).x - low.player.pos.x, 0.30)
+
+    let tall = crate_range()
+    tall.solids[0].max.y = 1.62
+    let stand_aim = pose()
+    stand_aim.aim = true
+    stance_advance(mut tall, stand_aim, 30)
+    assert stance_near(tall.cam.aim_t, 1.0)
+    assert stance_near(gun_muzzle(tall).y, 1.68)
 }

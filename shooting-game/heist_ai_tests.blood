@@ -1,0 +1,270 @@
+namespace shooter
+
+// Heist bot AI tests: patrol, vision/alarm alerts, alert chase/fire, permanent
+// death and reinforcement waves.
+
+priv fn hai_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn hai_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn hai_reinforce_count(s: State) -> u64 {
+    let count: u64 = 0
+    for b in s.bots {
+        if b.role == HEIST_BOT_REINFORCE { count += 1 }
+    }
+    count
+}
+
+/// Heist state with just the front-yard guard 0 on its patrol.
+priv fn hai_guard0_only() -> State {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    let route = heist_guard_patrol(0)
+    s.bots.push(make_heist_bot(
+        0,
+        heist_guard_kind(0),
+        route.0,
+        HEIST_BOT_GUARD,
+        route.0,
+        route.1,
+        false,
+    ))
+    s
+}
+
+test "heist guards patrol their routes without seeing a distant player" {
+    let s = new_state()
+    start_heist(mut s)
+    s.player.invuln_t = 1000.0
+    let input = hai_input()
+    let route0 = heist_guard_patrol(0)
+    let start_x = s.bots[0].pos.x
+    assert hai_near(start_x, route0.0.x)
+    let shot = false
+    for _ in 0..120 {
+        step_heist(mut s, input)
+        if (s.events & EV_BOT_SHOT) != 0 { shot = true }
+    }
+    assert !shot
+    assert s.bots.len() == 4
+    for i in 0..s.bots.len() {
+        let b = s.bots[i]
+        let route = heist_guard_patrol(i)
+        assert b.alive
+        assert !b.alert
+        assert b.pos.y == 0.0
+        assert b.ammo == spec_of(b.kind).mag
+        let lo_x = std.f32.min(route.0.x, route.1.x) - 0.5
+        let hi_x = std.f32.max(route.0.x, route.1.x) + 0.5
+        let lo_z = std.f32.min(route.0.z, route.1.z) - 0.5
+        let hi_z = std.f32.max(route.0.z, route.1.z) + 0.5
+        assert b.pos.x >= lo_x && b.pos.x <= hi_x
+        assert b.pos.z >= lo_z && b.pos.z <= hi_z
+    }
+    // Guard 0 walked from patrol_a toward patrol_b.
+    assert s.bots[0].pos.x > start_x + 1.5
+    assert s.bots[0].patrol_to_b
+}
+
+test "heist guard detection radius shrinks for a crouched player" {
+    // Standing at 10 m on a clear line: one update alerts guard 0.
+    let standing = hai_guard0_only()
+    standing.player.pos = v3(12.5, 0.0, 19.5)
+    standing.player.crouched = false
+    standing.player.crouch_t = 0.0
+    update_bots(mut standing, 1.0 / 60.0)
+    assert standing.bots[0].alert
+
+    // Crouched at the same spot: no alert until the player stands again.
+    let crouched = hai_guard0_only()
+    crouched.player.pos = v3(12.5, 0.0, 19.5)
+    crouched.player.crouched = true
+    crouched.player.crouch_t = 1.0
+    update_bots(mut crouched, 1.0 / 60.0)
+    assert !crouched.bots[0].alert
+    crouched.player.crouched = false
+    crouched.player.crouch_t = 0.0
+    update_bots(mut crouched, 1.0 / 60.0)
+    assert crouched.bots[0].alert
+}
+
+test "heist alarm alerts every guard and they start chasing" {
+    let s = new_state()
+    start_heist(mut s)
+    s.player.invuln_t = 1000.0
+    s.heist.alarm = true
+    let p0 = s.bots[0].pos
+    let p1 = s.bots[1].pos
+    let p2 = s.bots[2].pos
+    let p3 = s.bots[3].pos
+    step_heist(mut s, hai_input())
+    assert s.bots.len() == 4
+    for b in s.bots {
+        assert b.alert
+    }
+    let moved = length(sub(s.bots[0].pos, p0)) > 0.0005
+        || length(sub(s.bots[1].pos, p1)) > 0.0005
+        || length(sub(s.bots[2].pos, p2)) > 0.0005
+        || length(sub(s.bots[3].pos, p3)) > 0.0005
+    assert moved
+}
+
+test "an alerted heist guard fires and can hurt the player" {
+    let input = hai_input()
+
+    // Invulnerable player on a clear front-yard line: the guard fires.
+    let s = new_state()
+    start_heist(mut s)
+    s.player.pos = v3(2.5, 0.0, 26.5)
+    s.player.invuln_t = 1000.0
+    let mag = spec_of(RIFLE).mag
+    let fired = false
+    let spent = false
+    for _ in 0..360 {
+        step_heist(mut s, input)
+        if (s.events & EV_BOT_SHOT) != 0 { fired = true }
+        if s.bots[0].ammo < mag { spent = true }
+    }
+    assert s.bots[0].alert
+    assert fired
+    assert spent
+
+    // Vulnerable player: the guard's shots hurt or kill, and death fails the run.
+    let v = new_state()
+    start_heist(mut v)
+    v.player.pos = v3(2.5, 0.0, 26.5)
+    let hurt = false
+    for _ in 0..360 {
+        step_heist(mut v, input)
+        if (v.events & EV_HURT) != 0 || v.player.hp < FIGHTER_HP { hurt = true }
+    }
+    assert hurt
+    if v.player.hp <= 0 {
+        assert v.heist.phase == HEIST_FAILED
+    }
+}
+
+test "dead heist guards and reinforcements never respawn" {
+    let input = hai_input()
+
+    // Killed guard stays dead for 10 s of heist updates.
+    let s = new_state()
+    start_heist(mut s)
+    s.player.invuln_t = 1000.0
+    hurt_bot(mut s, 0, ZONE_HEAD)
+    assert !s.bots[0].alive
+    assert s.bots[0].respawn_t == 0.0
+    for _ in 0..600 {
+        step_heist(mut s, input)
+    }
+    assert s.heist.phase == HEIST_INFILTRATE
+    assert s.heist.wave == 0
+    assert s.bots.len() == 4
+    assert !s.bots[0].alive
+    assert s.bots[0].id == 0
+    assert s.bots[0].role == HEIST_BOT_GUARD
+    assert s.bots[0].respawn_t == 0.0
+    assert s.bots[0].down_t == 0.0
+    assert s.bots[1].alive && s.bots[2].alive && s.bots[3].alive
+
+    // One reinforcement wave; kill one reinforcement and run 5 s.
+    let w = new_state()
+    start_heist(mut w)
+    w.player.invuln_t = 1000.0
+    w.heist.alarm = true
+    w.heist.phase = HEIST_LOOTING
+    w.heist.wave_t = 0.0
+    step_heist(mut w, input)
+    assert w.heist.wave == 1
+    assert w.bots.len() == 8
+    assert hai_reinforce_count(w) == 4
+    hurt_bot(mut w, 4, ZONE_HEAD)
+    assert !w.bots[4].alive
+    assert w.bots[4].respawn_t == 0.0
+    assert w.bots[4].role == HEIST_BOT_REINFORCE
+    for _ in 0..300 {
+        step_heist(mut w, input)
+    }
+    assert w.heist.wave == 1
+    assert w.bots.len() == 8
+    assert hai_reinforce_count(w) == 4
+    assert !w.bots[4].alive
+    assert w.bots[4].respawn_t == 0.0
+    assert w.bots[4].down_t == 0.0
+}
+
+test "heist reinforcement waves spawn alerted and chase from the south street" {
+    let input = hai_input()
+
+    // Stand in the vault: the alarm starts, loot begins and wave 1 arrives.
+    let s = new_state()
+    start_heist(mut s)
+    s.player.pos = heist_vault_point()
+    s.player.invuln_t = 1000.0
+    for _ in 0..115 {
+        step_heist(mut s, input)
+    }
+    assert s.heist.alarm
+    assert s.heist.phase == HEIST_LOOTING
+    assert s.heist.wave == 1
+    assert s.bots.len() == 8
+    assert hai_reinforce_count(s) == 4
+    let moved = false
+    for i in 4..8 {
+        let b = s.bots[i]
+        assert b.role == HEIST_BOT_REINFORCE
+        assert b.alive
+        assert b.alert
+        if b.pos.z < 28.0 - 0.05 { moved = true }
+    }
+    assert moved
+    // Wave 2 arrives after the 6 s interval: eight reinforcements total.
+    let wave2 = false
+    for _ in 0..500 {
+        step_heist(mut s, input)
+        if s.heist.wave == 2 {
+            wave2 = true
+            break
+        }
+    }
+    assert wave2
+    assert s.bots.len() == 12
+    assert hai_reinforce_count(s) == 8
+    for b in s.bots {
+        assert b.alive
+        assert b.alert
+    }
+}
+
+test "PvE bots still respawn after being killed" {
+    let s = new_state()
+    start_pve(mut s)
+    hurt_bot(mut s, 0, ZONE_HEAD)
+    assert !s.bots[0].alive
+    let input = hai_input()
+    for _ in 0..186 {
+        step_pve(mut s, input)
+    }
+    assert s.bots.len() == BOT_COUNT
+    assert s.bots[0].alive
+    assert s.bots[0].hp == FIGHTER_HP
+}

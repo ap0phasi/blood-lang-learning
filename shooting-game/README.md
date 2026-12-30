@@ -4,9 +4,9 @@ An over-the-shoulder third-person shooter written in [Blood](https://github.com/
 
 ## Play
 
-Open `play.html` in Chrome or Edge. Choose **Shooting Range** or **PvE Arena** on the start screen, then click to play. Nothing to install.
+Open `play.html` in Chrome or Edge. Choose **Shooting Range**, **PvE Arena**, or **Heist** on the start screen, then click to play. Nothing to install.
 
-The start/pause overlay shows the controls and the two mode buttons. After a game has started, clicking the overlay background resumes without resetting; Esc pauses and shows the overlay again. Add `?mode=pve` to start in PvE, or `?demo` to skip the overlay and run without pointer lock (for example `?mode=pve&demo`).
+The start/pause overlay shows the controls and the three mode buttons. After a game has started, clicking the overlay background resumes without resetting; Esc pauses and shows the overlay again. Add `?mode=pve` or `?mode=heist` to start in that mode, or `?demo` to skip the overlay and run without pointer lock (for example `?mode=heist&demo`).
 
 | Input | Action |
 |---|---|
@@ -24,7 +24,7 @@ The start/pause overlay shows the controls and the two mode buttons. After a gam
 
 Three weapons: the automatic rifle (30 rounds) and semi-automatic pistol (12 rounds) deal 3 damage per shot; the pump shotgun (8 shells) fires 8 pellets of 1 damage each. Boards have 6 hp and orbs 3 hp; a board is 100 points (+50 for a bullseye) and an orb 150.
 
-C toggles crouch: lower, slower and steadier (sprinting or jumping stands you up when there is room). V or the middle mouse button swaps the camera to the other shoulder. A red X marks nearby cover blocking the gun.
+C toggles crouch: lower, slower and steadier (sprinting or jumping stands you up when there is room). V or the middle mouse button swaps the camera to the other shoulder. Aiming shoulders the gun toward the camera and raises it to eye level; low cover within reach is braced over its lip automatically. Hip fire stays lower, so low cover can still block it. A red X marks nearby cover blocking the gun.
 
 Low ledges (up to about 0.9 m) are jumped as before. Facing a taller one up to 2.6 m and pressing Space scrambles over it; press Space again before you are over the lip to hop back off. The scramble can also be triggered in midair by pressing Space again near the ledge. Walk into a ladder to grab it: W climbs and S descends (or steps off at the bottom), and Space hops off. The gun is stowed while climbing and takes a moment to come back out.
 
@@ -50,6 +50,20 @@ Combinations add up (for example 2 body + 2 limb = 10, still alive; 2 body + 3 l
 
 Bots approach to their weapon's preferred range, strafe, avoid obstacles, fire in bursts/at their cadence and reload when empty. Ladders and climbing remain player-only.
 
+## Heist
+
+Pick **Heist** on the start screen, or open `play.html?mode=heist`. You start in the south-west corner of a `60 × 60 m` site with a `22 × 16 m` two-storey house, two climbable sheds, yard cover and a getaway van.
+
+- **The loop:** infiltrate the house, get to the **vault on the second floor** (north-west room), stand in the vault to fill **three bags of money**, then reach the van at the south-east corner. Filling takes `3 × 0.8 s = 2.4 s`; stepping out of the vault pauses the bags, but not the alarm or the clock.
+- **Ingress:** the house has seven ways in — front, back, west lounge and east dining doors on the ground floor, and ladders A (west wall, into the SW bedroom), B (north wall, straight into the vault's north hall) and C (east wall, into the main upper hall). Outside, both sheds can be scrambled onto for a vantage point.
+- **Guards:** four guards patrol the front yard, west yard, east yard and ground-floor hall before the alarm. They spot a standing player within `12 m` and a crouched player within `8 m` with line of sight, and alert when hurt or when the vault alarm starts. Alerted guards chase, strafe and fire; dead guards never respawn.
+- **Reinforcements:** the first bag raises the alarm. Wave 1 (4 bots) arrives from the south street `1.5 s` later and wave 2 (4 more) `6 s` after that. There are only two waves, so keep moving.
+- **No revives:** if you reach 0 health, the run ends immediately (`Heist Failed`); there is no downed bar, respawn or retry from inside the run. Choose Heist again on the result overlay to start a fresh run.
+- **Score:** based only on how long the whole loop takes, `50,000 − 500 × seconds` (bottoming out at 0 after 100 s). The live score is top-right; the elapsed `M:SS` clock is top-centre.
+- **HUD:** three bag silhouettes fill gold at top-left, a gold diamond marks the vault (then the van once the bags are full), a pulsing red vignette means the alarm is live, and bot health bars work as in PvE.
+
+The complete site plan, ground-floor plan, second-floor plan, coordinates and the designer task split are in [`HEIST_FLOOR_PLAN.md`](HEIST_FLOOR_PLAN.md).
+
 ## Change it
 
 Needs Blood 0.0.26 and LLVM (`clang`, `wasm-ld`).
@@ -65,7 +79,9 @@ blood run     # rebuild play.html
 | Weapon magazines, fire rate, spread, recoil, damage | `arsenal.blood` |
 | Fire control and hit resolution | `weapon.blood` |
 | PvE mode, damage, stun and respawns | `pve.blood` |
-| Bot AI, movement and firing | `bots.blood` |
+| Heist rules, loot, waves, extraction and scoring | `heist.blood` |
+| Heist site, house floors, cover, ladders, vault and van | `heist_map.blood`, `HEIST_FLOOR_PLAN.md` |
+| Bot AI, movement and firing (PvE and Heist patrol/alert) | `bots.blood` |
 | Hit zones | `hit.blood` |
 | Arena, ladders and targets | `world.blood` |
 | Scrambling and ladders | `climb.blood` |

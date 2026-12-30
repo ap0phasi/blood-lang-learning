@@ -3,6 +3,13 @@ namespace shooter
 // The starting arena: walls, cover and targets.
 
 priv const WALL_H: f32 = 3.0
+priv const MUZZLE_STAND_Y: f32 = 1.35
+priv const MUZZLE_CROUCH_Y: f32 = 0.95
+priv const MUZZLE_HIP_SIDE: f32 = 0.3
+priv const MUZZLE_AIM_SIDE: f32 = 0.62
+priv const MUZZLE_FORWARD: f32 = 0.6
+priv const BRACE_REACH: f32 = 1.2
+priv const BRACE_MARGIN: f32 = 0.06
 
 priv fn block(x0: f32, x1: f32, z0: f32, z1: f32, h: f32, color: V3) -> Solid {
     Solid { min: v3(x0, 0.0, z0), max: v3(x1, h, z1), color }
@@ -168,14 +175,62 @@ pub fn new_state() -> State {
         bots: [],
         kills: 0,
         deaths: 0,
+        heist: heist_idle(),
     }
 }
 
 /// Gun muzzle in world space.
 pub fn muzzle_pos(s: State) -> V3 { muzzle_at(s, s.player.body_yaw) }
 
+/// Where the player's gun is drawn. Keeps the true muzzle's height (crouch,
+/// aim and brace lift) but stays on the shoulder line, not shifted out to the
+/// camera-side shoulder.
+pub fn gun_muzzle(s: State) -> V3 {
+    let true_tip = muzzle_pos(s)
+    let height = true_tip.y - s.player.pos.y
+    add(
+        add(s.player.pos, v3(0.0, height, 0.0)),
+        add(
+            scale(right_of(s.player.body_yaw), MUZZLE_HIP_SIDE * s.cam.side_t),
+            scale(forward_of(s.player.body_yaw, 0.0), MUZZLE_FORWARD),
+        ),
+    )
+}
+
+/// Lifts an aimed muzzle over the lip of low cover directly ahead of `raw`.
+priv fn braced_height(solids: Vec<Solid>, raw: V3, dir: V3, y: f32, eye: f32) -> f32 {
+    let lifted = y
+    for b in solids {
+        let lip = b.max.y + BRACE_MARGIN
+        if lip > lifted && lip <= eye + 0.001 {
+            if ray_box(raw, dir, b.min, b.max) is .Some(t) {
+                if t <= BRACE_REACH { lifted = lip }
+            }
+        }
+    }
+    lifted
+}
+
 /// Where the muzzle is when the player faces `yaw`.
 pub fn muzzle_at(s: State, yaw: f32) -> V3 {
-    let chest = add(s.player.pos, v3(0.0, lerpf(1.35, 0.95, s.player.crouch_t), 0.0))
-    add(add(chest, scale(right_of(yaw), 0.3 * s.cam.side)), scale(forward_of(yaw, 0.0), 0.6))
+    let aim = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
+    let pivot_y = pivot_of(s.player).y - s.player.pos.y
+    let hip_y = lerpf(MUZZLE_STAND_Y, MUZZLE_CROUCH_Y, s.player.crouch_t)
+    let y = lerpf(hip_y, pivot_y, aim)
+    let side = lerpf(MUZZLE_HIP_SIDE, MUZZLE_AIM_SIDE, aim)
+    let base = add(s.player.pos, v3(0.0, y, 0.0))
+    let raw = add(
+        add(base, scale(right_of(yaw), side * s.cam.side_t)),
+        scale(forward_of(yaw, 0.0), MUZZLE_FORWARD),
+    )
+    if s.cam.aim_t <= 0.01 { return raw }
+    let eye = pivot_y + lerpf(0.25, 0.2, aim)
+    let dir = forward_of(yaw, 0.0)
+    let lifted = braced_height(s.solids, raw, dir, y, eye)
+    if lifted == y { return raw }
+    let raised = add(s.player.pos, v3(0.0, lifted, 0.0))
+    add(
+        add(raised, scale(right_of(yaw), side * s.cam.side_t)),
+        scale(forward_of(yaw, 0.0), MUZZLE_FORWARD),
+    )
 }

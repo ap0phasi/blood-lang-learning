@@ -61,11 +61,16 @@ pub fn g_new() -> u64 {
     }
 }
 
-/// A new game in `mode` (MODE_RANGE or MODE_PVE); other values are the range.
+/// A new game in `mode` (MODE_RANGE, MODE_PVE or MODE_HEIST); other values
+/// are the range.
 @export("g_new_mode")
 pub fn g_new_mode(mode: u32) -> u64 {
     let s = new_state()
-    if mode == MODE_PVE { start_pve(mut s) }
+    if mode == MODE_PVE {
+        start_pve(mut s)
+    } else if mode == MODE_HEIST {
+        start_heist(mut s)
+    }
     match std.hot.try_box_new(s) {
         .Ok(h) => h
         .Err(_) => 0

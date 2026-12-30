@@ -11,12 +11,13 @@
            background: rgba(0, 0, 0, 0.55); text-align: center; cursor: pointer; user-select: none; }
   .panel[hidden] { display: none; }
   h1 { margin: 0 0 16px; }
-  .modes { display: flex; gap: 14px; margin: 0 0 14px; }
+  .modes { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin: 0 0 14px; }
   .mode-btn { font: inherit; font-weight: 600; color: #fff; padding: 12px 24px; border-radius: 8px;
               border: 1px solid rgba(255, 255, 255, 0.45); cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
   .mode-btn:hover, .mode-btn:focus-visible { filter: brightness(1.15); outline: 2px solid #fff; outline-offset: 2px; }
   #mode-range { background: #2563eb; }
   #mode-pve { background: #b91c1c; }
+  #mode-heist { background: #b45309; }
   .rules { max-width: 560px; margin: 0 0 14px; color: #ddd; }
   table { border-collapse: collapse; text-align: left; }
   td { padding: 2px 12px; }
@@ -31,8 +32,9 @@
   <div class="modes">
     <button id="mode-range" class="mode-btn" type="button">Shooting Range</button>
     <button id="mode-pve" class="mode-btn" type="button">PvE Arena</button>
+    <button id="mode-heist" class="mode-btn" type="button">Heist</button>
   </div>
-  <p class="rules">PvE: head 1 shot, body 4, limb 6 &mdash; same for you.</p>
+  <p class="rules">PvE: head 1 shot, body 4, limb 6 &mdash; same for you. Heist: fill 3 bags in the vault, then reach the van. Reinforcements arrive when you start looting; no revives.</p>
   <table>
     <tr><td>WASD</td><td>Move</td></tr>
     <tr><td>Shift</td><td>Sprint</td></tr>
@@ -56,6 +58,7 @@ const WASM = "__WASM_BASE64__";
 const MAX_VERTS = 30000, VERT_FLOATS = 8;
 const FIRE = 1, AIM = 2, SPRINT = 4, JUMP = 8, RELOAD = 16;
 const CROUCH = 32, SWAP = 64, SLOT1 = 128, SLOT2 = 256, SLOT3 = 512;
+const EV_HEIST_END = 1 << 11, EV_HEIST_FAIL = 1 << 12;
 
 const canvas = document.getElementById("view");
 const overlay = document.getElementById("overlay");
@@ -63,11 +66,19 @@ const titleEl = document.getElementById("title");
 const hintEl = document.getElementById("hint");
 const query = new URLSearchParams(location.search);
 const demo = query.has("demo");
-const MODE_NAMES = ["Shooting Range", "PvE Arena"];
+const MODE_NAMES = ["Shooting Range", "PvE Arena", "Heist"];
+
+function modeFromQuery() {
+  const mode = query.get("mode");
+  if (mode === "pve") return 1;
+  if (mode === "heist") return 2;
+  return 0;
+}
 
 let e = null;          // WebAssembly exports
 let game = 0;          // current game handle (0 = none)
-let currentMode = query.get("mode") === "pve" ? 1 : 0;
+let currentMode = modeFromQuery();
+let heistEnded = false, heistFailed = false;
 
 const held = new Set(), seen = new Set();
 const queued = new Map();
@@ -115,6 +126,11 @@ function lock() {
 }
 
 function updateOverlayText() {
+  if (heistEnded) {
+    titleEl.textContent = heistFailed ? "Heist Failed" : "Heist Complete";
+    hintEl.textContent = heistFailed ? "No revives \u2014 choose a mode to retry" : "Choose a mode to play again";
+    return;
+  }
   titleEl.textContent = game ? "Paused \u2014 " + MODE_NAMES[currentMode] : "Choose Mode";
   hintEl.textContent = game ? "Click anywhere to resume" : "Choose a mode to play";
 }
@@ -128,6 +144,8 @@ function selectMode(mode) {
     return;
   }
   currentMode = mode;
+  heistEnded = false;
+  heistFailed = false;
   release();
   if (audio) audio.resume();
   updateOverlayText();
@@ -137,11 +155,13 @@ function selectMode(mode) {
 overlay.addEventListener("click", ev => {
   if (dead || !game) return;
   if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+  if (heistEnded) return;
   if (audio) audio.resume();
   lock();
 });
 document.getElementById("mode-range").addEventListener("click", () => selectMode(0));
 document.getElementById("mode-pve").addEventListener("click", () => selectMode(1));
+document.getElementById("mode-heist").addEventListener("click", () => selectMode(2));
 document.addEventListener("pointerlockchange", () => {
   release();
   if (!demo) overlay.hidden = locked();
@@ -342,7 +362,18 @@ async function start() {
 
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, view(vertsAt, count * VERT_FLOATS));
       gl.drawArrays(gl.TRIANGLES, 0, count);
-      playEvents(e.g_events(game) >>> 0);
+      const events = e.g_events(game) >>> 0;
+      playEvents(events);
+      if (!heistEnded && (events & EV_HEIST_END) !== 0) {
+        heistEnded = true;
+        heistFailed = (events & EV_HEIST_FAIL) !== 0;
+        release();
+        updateOverlayText();
+        if (!demo) {
+          overlay.hidden = false;
+          if (locked()) document.exitPointerLock();
+        }
+      }
       requestAnimationFrame(frame);
     } catch (err) {
       fail(err);

@@ -285,6 +285,7 @@ pub fn farthest_spawn(s: State) -> u64 {
 }
 
 pub fn update_bots(mut s: State, dt: f32) {
+    if s.mode == MODE_HEIST { update_heist_bots(mut s, dt); return }
     for i in 0..s.bots.len() {
         let b = s.bots[i]
         if !b.alive {
@@ -351,6 +352,236 @@ pub fn update_bots(mut s: State, dt: f32) {
                     dir = scale(forward_of(b.body_yaw, 0.0), -1.0)
                 }
                 move_speed = BOT_APPROACH_SPEED
+            } else {
+                if b.strafe_t <= 0.0 {
+                    b.strafe = 0.0 - b.strafe
+                    b.strafe_t = 0.8 + rand01(mut s.seed) * 1.4
+                }
+                dir = scale(right_of(b.body_yaw), b.strafe)
+                move_speed = BOT_STRAFE_SPEED
+            }
+        }
+
+        // Local obstacle avoidance: probe ahead and take the first clear turn.
+        if move_speed > 0.0 && length(dir) > 0.001 {
+            dir = normalize(dir)
+            let chosen = avoid_dir(s.solids, b.pos, dir)
+            if length(chosen) > 0.5 {
+                dir = chosen
+            } else {
+                dir = v3(0.0, 0.0, 0.0)
+                move_speed = 0.0
+            }
+        } else {
+            dir = v3(0.0, 0.0, 0.0)
+            move_speed = 0.0
+        }
+
+        // Velocity, slide collision and ground contact (bots stay on the floor).
+        let goal = scale(dir, move_speed)
+        b.vel.x = approach(b.vel.x, goal.x, BOT_ACCEL, dt)
+        b.vel.z = approach(b.vel.z, goal.z, BOT_ACCEL, dt)
+        let old = b.pos
+        let next = old
+        next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+        next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+        next.y = 0.0
+        b.on_ground = true
+        b.vel_y = 0.0
+        if dt > 0.0 {
+            let moved_x = next.x - old.x
+            let moved_z = next.z - old.z
+            if std.f32.abs(moved_x - b.vel.x * dt) > 0.0001 { b.vel.x = moved_x / dt }
+            if std.f32.abs(moved_z - b.vel.z * dt) > 0.0001 { b.vel.z = moved_z / dt }
+            let moved = std.f32.hypot(moved_x, moved_z)
+            b.pos = next
+            b.speed = moved / dt
+            b.walk_phase = std.f32.rem_euclid(b.walk_phase + moved * BOT_STRIDE, std.f32.TAU)
+        } else {
+            b.pos = next
+            b.speed = 0.0
+        }
+
+        // Persist aim/movement/ammo state before shot effects touch the state.
+        s.bots[i] = b
+
+        // Firing.
+        if los && dist <= max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {
+            let spec = spec_of(b.kind)
+            if b.ammo == 0 {
+                b.reload_left = spec.reload_time
+                b.burst_left = 0
+                b.fire_pause = 0.0
+            } else if b.fire_pause <= 0.0 && b.cooldown <= 0.0 {
+                if b.kind == RIFLE {
+                    if b.burst_left == 0 {
+                        b.burst_left = 3
+                    }
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.burst_left -= 1
+                    b.cooldown = spec.interval * 1.4
+                    if b.burst_left == 0 {
+                        b.fire_pause = 1.2 + rand01(mut s.seed) * 0.8
+                    }
+                } else if b.kind == PISTOL {
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.cooldown = 0.9 + rand01(mut s.seed) * 0.4
+                } else {
+                    fire_bot_shot(mut s, b)
+                    b.ammo -= 1
+                    b.cooldown = 2.0 + rand01(mut s.seed) * 0.5
+                }
+            }
+        }
+        s.bots[i] = b
+    }
+}
+
+pub fn update_heist_bots(mut s: State, dt: f32) {
+    for i in 0..s.bots.len() {
+        let b = s.bots[i]
+        if !b.alive {
+            // Heist deaths are permanent: decay the fall/flash and never respawn.
+            b.down_t = std.f32.max(b.down_t - dt, 0.0)
+            b.flash_t = std.f32.max(b.flash_t - dt, 0.0)
+            s.bots[i] = b
+            continue
+        }
+        // Timers.
+        b.stun_t = std.f32.max(b.stun_t - dt, 0.0)
+        b.flash_t = std.f32.max(b.flash_t - dt, 0.0)
+        b.cooldown = std.f32.max(b.cooldown - dt, 0.0)
+        b.fire_pause = std.f32.max(b.fire_pause - dt, 0.0)
+        b.strafe_t = std.f32.max(b.strafe_t - dt, 0.0)
+        if b.reload_left > 0.0 {
+            b.reload_left = std.f32.max(b.reload_left - dt, 0.0)
+            if b.reload_left <= 0.0 { b.ammo = spec_of(b.kind).mag }
+        }
+        // Stunned bots, dead players and failed runs freeze the bot.
+        if s.player.dead_t > 0.0 || b.stun_t > 0.0 || s.heist.phase == HEIST_FAILED {
+            b.vel.x = approach(b.vel.x, 0.0, BOT_ACCEL, dt)
+            b.vel.z = approach(b.vel.z, 0.0, BOT_ACCEL, dt)
+            b.speed = 0.0
+            s.bots[i] = b
+            continue
+        }
+
+        let eye = add(b.pos, v3(0.0, BOT_EYE_Y, 0.0))
+        let target = add(s.player.pos, v3(0.0, BOT_TARGET_Y - 0.5 * s.player.crouch_t, 0.0))
+        let pdx = s.player.pos.x - b.pos.x
+        let pdz = s.player.pos.z - b.pos.z
+        let pd = std.f32.hypot(pdx, pdz)
+
+        // Vision and alarm alert unalerted guards.
+        if !b.alert {
+            if s.heist.alarm {
+                b.alert = true
+            } else {
+                let radius = if s.player.crouched {
+                    HEIST_CROUCH_DETECT_RADIUS
+                } else {
+                    HEIST_DETECT_RADIUS
+                }
+                if pd <= radius && line_clear(s.solids, eye, target) {
+                    b.alert = true
+                }
+            }
+        }
+
+        if !b.alert {
+            // Patrol between patrol_a and patrol_b with a pause at each end.
+            let goal = if b.patrol_to_b { b.patrol_b } else { b.patrol_a }
+            let tdx = goal.x - b.pos.x
+            let tdz = goal.z - b.pos.z
+            let td = std.f32.hypot(tdx, tdz)
+            let dir: V3 = v3(0.0, 0.0, 0.0)
+            let move_speed: f32 = 0.0
+            if b.think_t > 0.0 {
+                b.think_t = std.f32.max(b.think_t - dt, 0.0)
+            } else if td <= 0.18 {
+                b.patrol_to_b = !b.patrol_to_b
+                b.think_t = 1.2
+            } else {
+                dir = v3(tdx / td, 0.0, tdz / td)
+                move_speed = HEIST_PATROL_SPEED
+            }
+            if move_speed > 0.0 && length(dir) > 0.001 {
+                dir = normalize(dir)
+                let chosen = avoid_dir(s.solids, b.pos, dir)
+                if length(chosen) > 0.5 {
+                    dir = chosen
+                } else {
+                    dir = v3(0.0, 0.0, 0.0)
+                    move_speed = 0.0
+                }
+            } else {
+                dir = v3(0.0, 0.0, 0.0)
+                move_speed = 0.0
+            }
+            if length(dir) > 0.001 {
+                let desired_yaw = std.f32.atan2(dir.x, 0.0 - dir.z)
+                b.body_yaw = turn_bot(b.body_yaw, desired_yaw, BOT_TURN_RATE, dt)
+            }
+            b.aim_pitch = 0.0
+
+            let goal_vel = scale(dir, move_speed)
+            b.vel.x = approach(b.vel.x, goal_vel.x, BOT_ACCEL, dt)
+            b.vel.z = approach(b.vel.z, goal_vel.z, BOT_ACCEL, dt)
+            let old = b.pos
+            let next = old
+            next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
+            next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
+            next.y = 0.0
+            b.on_ground = true
+            b.vel_y = 0.0
+            if dt > 0.0 {
+                let moved_x = next.x - old.x
+                let moved_z = next.z - old.z
+                if std.f32.abs(moved_x - b.vel.x * dt) > 0.0001 { b.vel.x = moved_x / dt }
+                if std.f32.abs(moved_z - b.vel.z * dt) > 0.0001 { b.vel.z = moved_z / dt }
+                let moved = std.f32.hypot(moved_x, moved_z)
+                b.pos = next
+                b.speed = moved / dt
+                b.walk_phase = std.f32.rem_euclid(b.walk_phase + moved * BOT_STRIDE, std.f32.TAU)
+            } else {
+                b.pos = next
+                b.speed = 0.0
+            }
+            s.bots[i] = b
+            continue
+        }
+
+        // Alerted: aim at the player's chest (lower while the player crouches).
+        let dx = target.x - b.pos.x
+        let dz = target.z - b.pos.z
+        let dist = std.f32.hypot(dx, dz)
+        let desired_yaw = std.f32.atan2(dx, 0.0 - dz)
+        b.body_yaw = turn_bot(b.body_yaw, desired_yaw, BOT_TURN_RATE, dt)
+        b.aim_pitch = std.f32.atan2(target.y - eye.y, dist)
+        let los = line_clear(s.solids, eye, target)
+
+        // Choose a desired horizontal direction and speed.
+        let dir: V3 = v3(0.0, 0.0, 0.0)
+        let move_speed: f32 = 0.0
+        if !los {
+            if dist > BOT_MIN_DIST {
+                dir = v3(dx / dist, 0.0, dz / dist)
+                move_speed = HEIST_ALERT_SPEED
+            }
+        } else {
+            let pref = preferred_range(b.kind)
+            if dist > pref + 2.0 {
+                dir = v3(dx / dist, 0.0, dz / dist)
+                move_speed = HEIST_ALERT_SPEED
+            } else if dist < pref - 2.0 {
+                if dist > 0.001 {
+                    dir = v3(0.0 - dx / dist, 0.0, 0.0 - dz / dist)
+                } else {
+                    dir = scale(forward_of(b.body_yaw, 0.0), -1.0)
+                }
+                move_speed = HEIST_ALERT_SPEED
             } else {
                 if b.strafe_t <= 0.0 {
                     b.strafe = 0.0 - b.strafe

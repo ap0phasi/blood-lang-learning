@@ -164,22 +164,31 @@ priv fn crate_state() -> State {
     s
 }
 
-test "shot_blocked sees a crouched player behind a crate but not standing" {
+test "crouched hip fire is blocked by a crate that aimed shots clear" {
     let stand = crate_state()
     let input = render_idle()
     input.aim = true
     for _ in 0..30 { step(mut stand, input) }
     assert !shot_blocked(stand)
 
-    let low = crate_state()
+    let low_aim = crate_state()
     let crouched = render_idle()
     crouched.aim = true
     crouched.crouch = true
-    step(mut low, crouched)
+    step(mut low_aim, crouched)
     crouched.crouch = false
-    for _ in 0..30 { step(mut low, crouched) }
-    assert low.player.crouch_t > 0.99
-    assert shot_blocked(low)
+    for _ in 0..30 { step(mut low_aim, crouched) }
+    assert low_aim.player.crouch_t > 0.99
+    assert !shot_blocked(low_aim)
+
+    let low_hip = crate_state()
+    let hip = render_idle()
+    hip.crouch = true
+    step(mut low_hip, hip)
+    hip.crouch = false
+    for _ in 0..30 { step(mut low_hip, hip) }
+    assert low_hip.player.crouch_t > 0.99
+    assert shot_blocked(low_hip)
 }
 
 priv fn hud_vertices(kind: u32, mut data: Vec<f32>) -> u64 {
@@ -317,14 +326,13 @@ priv fn hud_same(a: State, b: State) -> bool {
     true
 }
 
-/// A crouched, aiming player whose muzzle is blocked by the crate.
+/// An aiming player whose muzzle is blocked by a crate taller than the aimed
+/// muzzle line but below the camera eye.
 priv fn hud_blocked_state() -> State {
     let s = crate_state()
+    s.solids[0].max.y = 1.75
     let input = render_idle()
     input.aim = true
-    input.crouch = true
-    step(mut s, input)
-    input.crouch = false
     for _ in 0..30 { step(mut s, input) }
     s
 }

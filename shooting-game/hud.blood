@@ -571,20 +571,286 @@ priv fn draw_downed(mut pen: Pen, mut out: [f32], s: State) {
     }
 }
 
+/// One seven-segment digit at (x, y) for the heist clock.
+priv fn heist_digit(mut pen: Pen, mut out: [f32], x: f32, y: f32, value: u32, color: V3) {
+    let mask = SEGMENTS[(value % 10).to_u64()].to_u64()
+    for i in 0..7 {
+        if (mask & (1 << i)) != 0 { segment(mut pen, mut out, x, y, i, color) }
+    }
+}
+
+/// Heist clock top centre: `M:SS`, gold during the escape.
+priv fn draw_heist_clock(mut pen: Pen, mut out: [f32], s: State) {
+    let width = 3.0 * DIGIT_STEP + 0.024 + DIGIT_W
+    let right = width * 0.5
+    let top = 0.92 - DIGIT_H
+    let y = top
+    let black = v3(0.0, 0.0, 0.0)
+    screen_quad(
+        mut pen,
+        mut out,
+        0.0 - width * 0.5 - 0.025,
+        top - 0.02,
+        width * 0.5 + 0.025,
+        top - 0.02,
+        width * 0.5 + 0.025,
+        top + DIGIT_H + 0.02,
+        0.0 - width * 0.5 - 0.025,
+        top + DIGIT_H + 0.02,
+        black,
+        0.5,
+    )
+    let total = clampf(std.f32.floor(s.heist.elapsed), 0.0, 5999.0).to_u32_sat()
+    let secs = total % 60
+    let mins = (total / 60) % 100
+    let color: V3 = if s.heist.phase == HEIST_ESCAPE {
+        v3(1.0, 0.80, 0.22)
+    } else {
+        white()
+    }
+    let s_ones_x = right - DIGIT_W
+    let s_tens_x = right - DIGIT_STEP - DIGIT_W
+    let m_ones_x = right - 2.0 * DIGIT_STEP - 0.024 - DIGIT_W
+    let m_tens_x = right - 3.0 * DIGIT_STEP - 0.024 - DIGIT_W
+    heist_digit(mut pen, mut out, m_tens_x, y, mins / 10, color)
+    heist_digit(mut pen, mut out, m_ones_x, y, mins % 10, color)
+    heist_digit(mut pen, mut out, s_tens_x, y, secs / 10, color)
+    heist_digit(mut pen, mut out, s_ones_x, y, secs % 10, color)
+    let colon_x = s_tens_x - (DIGIT_STEP - DIGIT_W + 0.024) * 0.5
+    rect(mut pen, mut out, colon_x, y + 0.68 * DIGIT_H, 0.0045, 0.0045, 0.0, color, 1.0)
+    rect(mut pen, mut out, colon_x, y + 0.32 * DIGIT_H, 0.0045, 0.0045, 0.0, color, 1.0)
+}
+
+/// Heist loot: three bag silhouettes top-left with a gold fill, plus an alarm dot.
+priv fn draw_heist_bags(mut pen: Pen, mut out: [f32], s: State) {
+    let left = 0.08 - pen.aspect
+    let bottom: f32 = 0.835
+    let w: f32 = 0.085
+    let h: f32 = 0.075
+    let gap: f32 = 0.014
+    let neck_h: f32 = 0.015
+    let top = bottom + h
+    let count = HEIST_BAGS.to_f32()
+    let total = count * w + (count - 1.0) * gap
+    let pad: f32 = 0.012
+    let black = v3(0.0, 0.0, 0.0)
+    screen_quad(
+        mut pen,
+        mut out,
+        left - pad,
+        bottom - pad,
+        left + total + pad,
+        bottom - pad,
+        left + total + pad,
+        top + neck_h + pad,
+        left - pad,
+        top + neck_h + pad,
+        black,
+        0.5,
+    )
+    let gold = v3(1.0, 0.80, 0.22)
+    let empty = v3(0.15, 0.16, 0.19)
+    for i in 0..HEIST_BAGS.to_u64() {
+        let x0 = left + i.to_f32() * (w + gap)
+        screen_quad(
+            mut pen,
+            mut out,
+            x0,
+            bottom,
+            x0 + w,
+            bottom,
+            x0 + w,
+            top,
+            x0,
+            top,
+            empty,
+            0.95,
+        )
+        let frac = clampf(s.heist.loot - i.to_f32(), 0.0, 1.0)
+        if frac > 0.0 {
+            let fy = bottom + h * frac
+            screen_quad(
+                mut pen,
+                mut out,
+                x0,
+                bottom,
+                x0 + w,
+                bottom,
+                x0 + w,
+                fy,
+                x0,
+                fy,
+                gold,
+                1.0,
+            )
+        }
+        let neck_w: f32 = 0.034
+        let nx0 = x0 + (w - neck_w) * 0.5
+        let neck_color = if frac >= 1.0 { gold } else { empty }
+        screen_quad(
+            mut pen,
+            mut out,
+            nx0,
+            top,
+            nx0 + neck_w,
+            top,
+            nx0 + neck_w,
+            top + neck_h,
+            nx0,
+            top + neck_h,
+            neck_color,
+            1.0,
+        )
+    }
+    if s.heist.alarm {
+        let pulse = 0.5 + 0.5 * std.f32.sin(s.time * 7.0)
+        let r = 0.008 + 0.004 * pulse
+        rect(
+            mut pen,
+            mut out,
+            left + total + 0.03,
+            bottom + h * 0.5,
+            r,
+            r,
+            0.0,
+            v3(1.0, 0.22, 0.16),
+            0.55 + 0.45 * pulse,
+        )
+    }
+}
+
+/// Subtle pulsing red vignette while the heist alarm is live.
+priv fn draw_heist_alarm(mut pen: Pen, mut out: [f32], s: State) {
+    if !s.heist.alarm { return }
+    if s.heist.phase != HEIST_LOOTING && s.heist.phase != HEIST_ESCAPE { return }
+    let strength = 0.10 + 0.09 * (0.5 + 0.5 * std.f32.sin(s.time * 7.0))
+    draw_red_vignette(mut pen, mut out, strength)
+}
+
+/// A screen-space diamond centred at (cx, cy).
+priv fn heist_diamond(mut pen: Pen, mut out: [f32], cx: f32, cy: f32, r: f32, color: V3, alpha: f32) {
+    screen_quad(
+        mut pen,
+        mut out,
+        cx,
+        cy - r,
+        cx + r,
+        cy,
+        cx,
+        cy + r,
+        cx - r,
+        cy,
+        color,
+        alpha,
+    )
+}
+
+/// Gold waypoint diamond over the vault (before escape) or the van.
+priv fn draw_heist_marker(mut pen: Pen, mut out: [f32], s: State) {
+    let phase = s.heist.phase
+    if phase != HEIST_INFILTRATE && phase != HEIST_LOOTING && phase != HEIST_ESCAPE { return }
+    let target = if phase == HEIST_ESCAPE {
+        add(heist_extraction_point(), v3(0.0, 2.8, 0.0))
+    } else {
+        add(heist_vault_point(), v3(0.0, 3.4, 0.0))
+    }
+    let p = screen_point(pen, target)
+    if p is .Some(pt) {
+        let x = pt.0
+        let y = pt.1
+        let depth = pt.2
+        if x < 0.0 - pen.aspect || x > pen.aspect || y < -1.0 || y > 1.0 { return }
+        let size = clampf(0.45 * pen.sy / depth, 0.018, 0.055)
+        let gold = v3(1.0, 0.80, 0.22)
+        let black = v3(0.0, 0.0, 0.0)
+        heist_diamond(mut pen, mut out, x, y, size + 0.006, black, 0.85)
+        heist_diamond(mut pen, mut out, x, y, size, gold, 1.0)
+        heist_diamond(mut pen, mut out, x, y, size * 0.55, black, 0.85)
+        heist_diamond(mut pen, mut out, x, y, size * 0.34, gold, 1.0)
+    }
+}
+
+/// A screen-space disc (inner = 0) or ring around (cx, cy).
+priv fn heist_screen_ring(
+    mut pen: Pen,
+    mut out: [f32],
+    cx: f32,
+    cy: f32,
+    inner: f32,
+    outer: f32,
+    sides: u64,
+    color: V3,
+    alpha: f32,
+) {
+    for i in 0..sides {
+        let a0 = std.f32.TAU * i.to_f32() / sides.to_f32()
+        let a1 = std.f32.TAU * (i + 1).to_f32() / sides.to_f32()
+        let o0 = screen(pen, cx + outer * std.f32.cos(a0), cy + outer * std.f32.sin(a0), color, alpha)
+        let o1 = screen(pen, cx + outer * std.f32.cos(a1), cy + outer * std.f32.sin(a1), color, alpha)
+        if inner <= 0.0 {
+            let c = screen(pen, cx, cy, color, alpha)
+            emit(mut pen, mut out, c, o0, o1)
+        } else {
+            let i0 = screen(pen, cx + inner * std.f32.cos(a0), cy + inner * std.f32.sin(a0), color, alpha)
+            let i1 = screen(pen, cx + inner * std.f32.cos(a1), cy + inner * std.f32.sin(a1), color, alpha)
+            emit(mut pen, mut out, i0, o0, o1)
+            emit(mut pen, mut out, i0, o1, i1)
+        }
+    }
+}
+
+/// Dark end-of-run overlay: a gold medal for a win, a red X for a failure.
+priv fn draw_heist_end(mut pen: Pen, mut out: [f32], s: State) {
+    let black = v3(0.0, 0.0, 0.0)
+    screen_quad(
+        mut pen,
+        mut out,
+        0.0 - pen.aspect,
+        -1.0,
+        pen.aspect,
+        -1.0,
+        pen.aspect,
+        1.0,
+        0.0 - pen.aspect,
+        1.0,
+        black,
+        0.58,
+    )
+    let cy: f32 = 0.06
+    if s.heist.phase == HEIST_WON {
+        let gold = v3(1.0, 0.80, 0.22)
+        let dark = v3(0.28, 0.19, 0.05)
+        heist_screen_ring(mut pen, mut out, 0.0, cy, 0.0, 0.19, RING_SIDES, gold, 1.0)
+        heist_screen_ring(mut pen, mut out, 0.0, cy, 0.0, 0.145, RING_SIDES, dark, 1.0)
+        heist_screen_ring(mut pen, mut out, 0.0, cy, 0.0, 0.075, RING_SIDES, gold, 1.0)
+    } else if s.heist.phase == HEIST_FAILED {
+        let red = v3(1.0, 0.22, 0.16)
+        outlined(mut pen, mut out, -0.15, cy - 0.15, 0.15, cy + 0.15, 0.018, red)
+        outlined(mut pen, mut out, -0.15, cy + 0.15, 0.15, cy - 0.15, 0.018, red)
+    }
+}
+
 priv fn draw_hud(mut pen: Pen, mut out: [f32], s: State) {
     let climbing = climb_active(s)
     let pve = s.mode == MODE_PVE
+    let heist = s.mode == MODE_HEIST
     let downed = pve && s.player.dead_t > 0.0
+    let ended = heist && (s.heist.phase == HEIST_WON || s.heist.phase == HEIST_FAILED)
     draw_vignette(mut pen, mut out, s.cam.aim_t)
     if pve {
         draw_hurt_feedback(mut pen, mut out, s)
         draw_bot_bars(mut pen, mut out, s)
+    } else if heist && !ended {
+        draw_heist_alarm(mut pen, mut out, s)
+        draw_hurt_feedback(mut pen, mut out, s)
+        draw_bot_bars(mut pen, mut out, s)
+        draw_heist_marker(mut pen, mut out, s)
     }
     let spec = spec_of(s.weapon.kind)
     // While climbing the gun is stowed, so the aiming and shooting overlays
     // (crosshair or reload bar, hit markers, blocked marker) go away too.
-    // While downed they are hidden behind the respawn overlay as well.
-    if !climbing && !downed {
+    // While downed or after the heist ends they are hidden behind the overlay.
+    if !climbing && !downed && !ended {
         if s.weapon.reload_left > 0.0 {
             draw_reload(mut pen, mut out, s.weapon.reload_left, spec.reload_time)
         } else {
@@ -605,8 +871,14 @@ priv fn draw_hud(mut pen: Pen, mut out: [f32], s: State) {
     if pve {
         draw_health(mut pen, mut out, s)
         draw_kills_deaths(mut pen, mut out, s)
+    } else if heist {
+        draw_heist_bags(mut pen, mut out, s)
+        draw_heist_clock(mut pen, mut out, s)
     }
     if downed {
         draw_downed(mut pen, mut out, s)
+    }
+    if ended {
+        draw_heist_end(mut pen, mut out, s)
     }
 }

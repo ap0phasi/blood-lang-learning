@@ -1,0 +1,387 @@
+namespace shooter
+
+// Integration tests for the Heist floor plan: 2D walkability with a
+// 0.35 m radius, 1.8 m tall player and real scramble input onto shed roofs.
+
+priv fn hp_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn hp_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.002 }
+
+priv fn hp_fresh() -> State {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    s.player.invuln_t = 1000.0
+    s
+}
+
+/// True when a body of `radius` and `height` at feet `p` clears every solid.
+priv fn hp_standing_clear(solids: Vec<Solid>, p: V3, radius: f32, height: f32) -> bool {
+    for b in solids {
+        let blocks_height = p.y < b.max.y - 0.01 && p.y + height > b.min.y
+        if blocks_height {
+            let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+            let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+            if dx * dx + dz * dz < radius * radius - 0.0001 { return false }
+        }
+    }
+    true
+}
+
+/// Floor height under `p`, matching player.blood's `support` rule.
+priv fn hp_support(solids: Vec<Solid>, p: V3, radius: f32) -> f32 {
+    let top: f32 = 0.0
+    for b in solids {
+        if b.max.y > p.y + 0.01 || b.max.y <= top { continue }
+        let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+        let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+        if dx * dx + dz * dz < radius * radius { top = b.max.y }
+    }
+    top
+}
+
+priv fn hp_point_walkable(solids: Vec<Solid>, p: V3) -> bool {
+    let radius: f32 = 0.35
+    if !hp_standing_clear(solids, p, radius, 1.8) { return false }
+    hp_near(hp_support(solids, p, radius), p.y)
+}
+
+/// Samples every segment every 0.05 m and checks clearance plus floor support.
+priv fn hp_path_walkable(solids: Vec<Solid>, pts: Vec<V3>) -> bool {
+    if pts.len() < 2 { return false }
+    let last = pts.len() - 1
+    for i in 0..last {
+        let a = pts[i]
+        let b = pts[i + 1]
+        if !hp_near(a.y, b.y) { return false }
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        let seg = std.f32.hypot(dx, dz)
+        let steps: u64 = 1 + (seg / 0.05).to_u64()
+        let steps_f = steps.to_f32()
+        for k in 0..steps + 1 {
+            let t = k.to_f32() / steps_f
+            let p = v3(a.x + dx * t, a.y, a.z + dz * t)
+            if !hp_point_walkable(solids, p) { return false }
+        }
+    }
+    true
+}
+
+priv fn hp_ground(x: f32, z: f32) -> V3 { v3(x, 0.0, z) }
+
+priv fn hp_upper(x: f32, z: f32) -> V3 { v3(x, 3.2, z) }
+
+test "heist ground exterior routes reach every ground door and extraction" {
+    let solids = heist_solids()
+    let start = heist_start_point()
+
+    // Front door route.
+    let front: Vec<V3> = []
+    front.push(start)
+    front.push(hp_ground(0.0, 25.5))
+    front.push(hp_ground(0.0, 8.5))
+    front.push(hp_ground(0.0, 6.5))
+    assert hp_path_walkable(solids, front)
+
+    // Back door route.
+    let back: Vec<V3> = []
+    back.push(start)
+    back.push(hp_ground(-15.0, 25.5))
+    back.push(hp_ground(-15.0, 8.5))
+    back.push(hp_ground(-15.0, -10.5))
+    back.push(hp_ground(0.0, -10.5))
+    back.push(hp_ground(0.0, -8.5))
+    back.push(hp_ground(0.0, -6.5))
+    assert hp_path_walkable(solids, back)
+
+    // West side door route.
+    let west: Vec<V3> = []
+    west.push(start)
+    west.push(hp_ground(-15.0, 25.5))
+    west.push(hp_ground(-15.0, 5.2))
+    west.push(hp_ground(-12.3, 5.2))
+    west.push(hp_ground(-12.3, 3.3))
+    west.push(hp_ground(-10.2, 3.3))
+    assert hp_path_walkable(solids, west)
+
+    // East side door route.
+    let east: Vec<V3> = []
+    east.push(start)
+    east.push(hp_ground(0.0, 25.5))
+    east.push(hp_ground(13.0, 25.5))
+    east.push(hp_ground(13.0, -4.1))
+    east.push(hp_ground(10.0, -4.1))
+    assert hp_path_walkable(solids, east)
+
+    // Extraction route to the van.
+    let extract: Vec<V3> = []
+    extract.push(start)
+    extract.push(hp_ground(0.0, 25.5))
+    extract.push(heist_extraction_point())
+    assert hp_path_walkable(solids, extract)
+    let ex = heist_extraction_point()
+    assert hp_near(ex.x, 20.0) && hp_near(ex.y, 0.0) && hp_near(ex.z, 24.0)
+}
+
+test "heist ground rooms all connect to the central hall" {
+    let solids = heist_solids()
+
+    // Hall spine.
+    let hall: Vec<V3> = []
+    hall.push(hp_ground(0.0, 6.5))
+    hall.push(hp_ground(0.0, 0.0))
+    hall.push(hp_ground(0.0, -6.5))
+    assert hp_path_walkable(solids, hall)
+
+    // NW archive: pass through the hall west door gap z[-5.8,-4.6].
+    // The original straight (0,-4.0)->(-2.7,-4.0) crossed the solid wall.
+    let nw: Vec<V3> = []
+    nw.push(hp_ground(0.0, -4.0))
+    nw.push(hp_ground(0.0, -5.2))
+    nw.push(hp_ground(-4.5, -5.2))
+    nw.push(hp_ground(-5.2, -4.5))
+    assert hp_path_walkable(solids, nw)
+
+    // SW living room: go around the bookshelf (x[-4.2,-3.6], z[1.2,3.0]).
+    let sw: Vec<V3> = []
+    sw.push(hp_ground(0.0, 1.5))
+    sw.push(hp_ground(-2.6, 1.5))
+    sw.push(hp_ground(-2.6, 4.0))
+    sw.push(hp_ground(-5.8, 4.8))
+    assert hp_path_walkable(solids, sw)
+
+    // NE dining room: pass through the hall east door gap z[-5.8,-4.6],
+    // then stay east of the hall wall and south of the dining table.
+    let ne: Vec<V3> = []
+    ne.push(hp_ground(0.0, -1.1))
+    ne.push(hp_ground(0.0, -5.2))
+    ne.push(hp_ground(2.0, -5.2))
+    ne.push(hp_ground(2.0, -2.4))
+    ne.push(hp_ground(4.6, -2.4))
+    assert hp_path_walkable(solids, ne)
+
+    // SE kitchen: pass through the hall east door gap z[0.8,2.2], then
+    // go around the island (x[4.8,8.0], z[2.6,3.6]) via its east side.
+    let se: Vec<V3> = []
+    se.push(hp_ground(0.0, 1.5))
+    se.push(hp_ground(4.0, 2.0))
+    se.push(hp_ground(8.9, 2.0))
+    se.push(hp_ground(8.9, 5.5))
+    assert hp_path_walkable(solids, se)
+}
+
+test "heist upper routes from every ladder reach the vault" {
+    let solids = heist_solids()
+    let ladders = heist_ladders()
+    assert ladders.len() == 3
+    let vault = heist_vault_point()
+    assert hp_near(vault.y, 3.2)
+
+    // Ladder A landing (-10.55, 3.2, 6.0): SW bedroom -> corridor -> hall
+    // -> north hall -> vault.
+    let a = ladders[0]
+    let alx = a.base.x - a.normal.x * 0.45
+    let alz = a.base.z - a.normal.z * 0.45
+    assert hp_near(alx, -10.55) && hp_near(alz, 6.0)
+    let ra: Vec<V3> = []
+    ra.push(v3(alx, a.top, alz))
+    ra.push(hp_upper(-10.0, 4.8))
+    ra.push(hp_upper(-6.5, 4.8))
+    ra.push(hp_upper(-0.6, 4.8))
+    ra.push(hp_upper(0.6, 4.6))
+    ra.push(hp_upper(0.6, 1.0))
+    ra.push(hp_upper(0.0, 0.0))
+    ra.push(hp_upper(0.0, -2.8))
+    ra.push(hp_upper(0.0, -5.1))
+    ra.push(hp_upper(-3.6, -5.1))
+    ra.push(hp_upper(-6.9, -5.15))
+    assert hp_path_walkable(solids, ra)
+    let va = ra[ra.len() - 1]
+    assert length(sub(vault, va)) <= HEIST_LOOT_RADIUS
+
+    // Ladder B landing (1.0, 3.2, -7.55): north hall -> vault door.
+    let b = ladders[1]
+    let blx = b.base.x - b.normal.x * 0.45
+    let blz = b.base.z - b.normal.z * 0.45
+    assert hp_near(blx, 1.0) && hp_near(blz, -7.55)
+    let rb: Vec<V3> = []
+    rb.push(v3(blx, b.top, blz))
+    rb.push(hp_upper(1.0, -5.1))
+    rb.push(hp_upper(-3.6, -5.1))
+    rb.push(hp_upper(-6.9, -5.15))
+    assert hp_path_walkable(solids, rb)
+    let vb = rb[rb.len() - 1]
+    assert length(sub(vault, vb)) <= HEIST_LOOT_RADIUS
+
+    // Ladder C landing (10.55, 3.2, -1.0): main hall -> north hall -> vault.
+    let c = ladders[2]
+    let clx = c.base.x - c.normal.x * 0.45
+    let clz = c.base.z - c.normal.z * 0.45
+    assert hp_near(clx, 10.55) && hp_near(clz, -1.0)
+    let rc: Vec<V3> = []
+    rc.push(v3(clx, c.top, clz))
+    rc.push(hp_upper(10.0, -0.6))
+    rc.push(hp_upper(6.0, -0.6))
+    rc.push(hp_upper(3.5, -0.6))
+    rc.push(hp_upper(0.0, -0.6))
+    rc.push(hp_upper(0.0, -2.8))
+    rc.push(hp_upper(0.0, -5.1))
+    rc.push(hp_upper(-3.6, -5.1))
+    rc.push(hp_upper(-6.9, -5.15))
+    assert hp_path_walkable(solids, rc)
+    let vc = rc[rc.len() - 1]
+    assert length(sub(vault, vc)) <= HEIST_LOOT_RADIUS
+}
+
+test "heist upper rooms are reachable from the ladders and main hall" {
+    let solids = heist_solids()
+    let ladders = heist_ladders()
+    let a = ladders[0]
+    let b = ladders[1]
+    let c = ladders[2]
+
+    // Each ladder reaches the main upper hall.
+    let to_a: Vec<V3> = []
+    to_a.push(v3(a.base.x - a.normal.x * 0.45, a.top, a.base.z - a.normal.z * 0.45))
+    to_a.push(hp_upper(-10.0, 4.8))
+    to_a.push(hp_upper(-6.5, 4.8))
+    to_a.push(hp_upper(-0.6, 4.8))
+    to_a.push(hp_upper(0.6, 4.6))
+    to_a.push(hp_upper(0.6, 1.0))
+    to_a.push(hp_upper(0.0, 0.0))
+    assert hp_path_walkable(solids, to_a)
+
+    let to_b: Vec<V3> = []
+    to_b.push(v3(b.base.x - b.normal.x * 0.45, b.top, b.base.z - b.normal.z * 0.45))
+    to_b.push(hp_upper(1.0, -5.1))
+    to_b.push(hp_upper(0.0, -5.1))
+    to_b.push(hp_upper(0.0, -1.0))
+    assert hp_path_walkable(solids, to_b)
+
+    let to_c: Vec<V3> = []
+    to_c.push(v3(c.base.x - c.normal.x * 0.45, c.top, c.base.z - c.normal.z * 0.45))
+    to_c.push(hp_upper(10.0, -0.6))
+    to_c.push(hp_upper(6.0, -0.6))
+    to_c.push(hp_upper(3.5, -0.6))
+    to_c.push(hp_upper(0.0, -0.6))
+    assert hp_path_walkable(solids, to_c)
+
+    // Main hall -> NE bedroom via the hall north wall door x[6.0,7.4].
+    // x=6.9 keeps 0.5 m clear of the console side (x=6.4) and door jamb.
+    let ne: Vec<V3> = []
+    ne.push(hp_upper(0.0, -0.6))
+    ne.push(hp_upper(6.9, -0.6))
+    ne.push(hp_upper(6.9, -3.2))
+    assert hp_path_walkable(solids, ne)
+
+    // Main hall -> corridor -> SW bedroom via the corridor door z[4.0,5.2].
+    let sw: Vec<V3> = []
+    sw.push(hp_upper(0.0, -0.6))
+    sw.push(hp_upper(0.0, 1.0))
+    sw.push(hp_upper(0.5, 2.0))
+    sw.push(hp_upper(0.5, 4.6))
+    sw.push(hp_upper(-2.0, 4.6))
+    assert hp_path_walkable(solids, sw)
+
+    // Main hall -> SE lounge via the hall south wall door x[2.8,4.0].
+    let se: Vec<V3> = []
+    se.push(hp_upper(0.0, -0.6))
+    se.push(hp_upper(3.4, -0.6))
+    se.push(hp_upper(3.4, 1.5))
+    assert hp_path_walkable(solids, se)
+
+    // Main hall -> corridor slalom (west-side crate, then east-side crate).
+    let corridor: Vec<V3> = []
+    corridor.push(hp_upper(0.0, -0.6))
+    corridor.push(hp_upper(0.0, 1.0))
+    corridor.push(hp_upper(0.5, 2.0))
+    corridor.push(hp_upper(0.5, 4.6))
+    corridor.push(hp_upper(-0.5, 5.0))
+    corridor.push(hp_upper(-0.5, 7.0))
+    assert hp_path_walkable(solids, corridor)
+}
+
+test "both shed roofs can be scrambled onto with the real jump input" {
+    let solids = heist_solids()
+
+    // Shed A (x[-23,-19], z[3,7.5]), vent x[-21.4,-20.6] z[4.2,5.0].
+    // Start south of the shed at x=-20.0, clear of the vent lane.
+    let a = hp_fresh()
+    a.player.pos = v3(-20.0, 0.0, 8.05)
+    a.player.vel = v3(0.0, 0.0, 0.0)
+    a.player.vel_y = 0.0
+    a.player.speed = 0.0
+    a.player.on_ground = true
+    a.cam.yaw = 0.0
+    a.player.body_yaw = 0.0
+    a.climb = climb_idle()
+    let input_a = hp_input()
+    input_a.move_z = 1.0
+    input_a.jump = true
+    step_heist(mut a, input_a)
+    assert a.climb.mode == CLIMB_SCRAMBLE
+    input_a.jump = false
+    let frames_a: u64 = 0
+    while a.climb.mode == CLIMB_SCRAMBLE && frames_a < 120 {
+        step_heist(mut a, input_a)
+        frames_a += 1
+    }
+    assert frames_a < 120
+    assert a.climb.mode == CLIMB_NONE
+    assert a.player.on_ground
+    assert hp_near(a.player.pos.y, 2.4)
+    assert std.f32.abs(a.player.pos.x - (0.0 - 20.0)) < 0.002
+    assert a.player.pos.z >= 3.0 && a.player.pos.z <= 7.5
+    assert a.player.pos.z > 5.0
+    assert hp_standing_clear(solids, a.player.pos, 0.35, 1.8)
+
+    // Shed B (x[14.2,18.2], z[8.4,12.4]), vent x[15.8,16.8] z[9.4,10.4].
+    // Start south of the shed at x=17.3, clear of the vent lane.
+    let b = hp_fresh()
+    b.player.pos = v3(17.3, 0.0, 12.95)
+    b.player.vel = v3(0.0, 0.0, 0.0)
+    b.player.vel_y = 0.0
+    b.player.speed = 0.0
+    b.player.on_ground = true
+    b.cam.yaw = 0.0
+    b.player.body_yaw = 0.0
+    b.climb = climb_idle()
+    let input_b = hp_input()
+    input_b.move_z = 1.0
+    input_b.jump = true
+    step_heist(mut b, input_b)
+    assert b.climb.mode == CLIMB_SCRAMBLE
+    input_b.jump = false
+    let frames_b: u64 = 0
+    while b.climb.mode == CLIMB_SCRAMBLE && frames_b < 120 {
+        step_heist(mut b, input_b)
+        frames_b += 1
+    }
+    assert frames_b < 120
+    assert b.climb.mode == CLIMB_NONE
+    assert b.player.on_ground
+    assert hp_near(b.player.pos.y, 2.4)
+    assert std.f32.abs(b.player.pos.x - 17.3) < 0.002
+    assert b.player.pos.z >= 8.4 && b.player.pos.z <= 12.4
+    assert b.player.pos.z > 10.4
+    assert hp_standing_clear(solids, b.player.pos, 0.35, 1.8)
+}

@@ -143,8 +143,10 @@ test "an orb dies to one shot" {
     assert s.score == 150
 }
 
-test "a low wall in front of the muzzle blocks the shot" {
+test "a low wall in front of the hip-fire muzzle blocks the shot" {
     let s = range_with(0)
+    run(mut s, still(), 30)
+    assert s.cam.aim_t < 0.01
     let z = s.player.pos.z - 1.5
     s.solids.push(Solid {
         min: v3(-3.0, 0.0, z - 0.2),
@@ -153,7 +155,9 @@ test "a low wall in front of the muzzle blocks the shot" {
     })
     // The camera sees over the wall; the gun does not.
     assert ray_box(s.cam.pos, s.cam.forward, s.solids[0].min, s.solids[0].max).is_none()
-    update_weapon(mut s, trigger())
+    let hip = still()
+    hip.fire = true
+    update_weapon(mut s, hip)
     assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag - 1
     assert s.targets[0].hp == target_hp(0)
     assert std.f32.abs(s.tracers[0].b.z - z) < 0.01

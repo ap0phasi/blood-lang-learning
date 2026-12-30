@@ -1,0 +1,189 @@
+namespace shooter
+
+priv const HH_FLOATS: u64 = 240_000
+// Captured from the Range and PvE initial frames before the Heist HUD work.
+priv const HH_RANGE_BASELINE: u32 = 12546
+priv const HH_PVE_BASELINE: u32 = 7968
+
+priv fn hh_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 16.0 / 9.0,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn hh_assert_finite(data: [f32], count: u64) {
+    for i in 0..count {
+        assert std.f32.is_finite(data[i])
+    }
+}
+
+priv fn hh_render_checked(s: State, mut data: Vec<f32>) -> u32 {
+    let count = render(s, 16.0 / 9.0, mut data.items.slice_mut(0, HH_FLOATS))
+    assert count > 0
+    assert count % 3 == 0
+    assert count < 30_000
+    hh_assert_finite(data.view_of(), count.to_u64() * 8)
+    count
+}
+
+priv fn hh_heist() -> State {
+    let s = new_state()
+    start_heist(mut s)
+    s
+}
+
+priv fn hh_render_heist(s: State, mut data: Vec<f32>) -> u32 {
+    hh_render_checked(s, mut data)
+}
+
+test "fresh heist frame renders a finite whole-triangle mesh under the host limit" {
+    let s = hh_heist()
+    update_camera(mut s, hh_input())
+    let data: Vec<f32> = Vec.filled(HH_FLOATS, 0.0)
+    let count = hh_render_checked(s, mut data)
+    let _ = dbg(count)
+    assert count > 0
+}
+
+test "heist HUD renders finite in every phase and marker condition" {
+    let data: Vec<f32> = Vec.filled(HH_FLOATS, 0.0)
+    let input = hh_input()
+
+    // INFILTRATE from the start, vault marker ahead.
+    let infil = hh_heist()
+    update_camera(mut infil, input)
+    let infil_count = hh_render_checked(infil, mut data)
+    let _ = dbg(infil_count)
+
+    // INFILTRATE looking away from the vault marker.
+    let away = hh_heist()
+    away.cam.yaw = heist_start_yaw() + std.f32.PI
+    update_camera(mut away, input)
+    let _ = hh_render_checked(away, mut data)
+
+    // LOOTING in the vault on the second floor: alarm, partial loot and a
+    // damaged guard.
+    let looting = hh_heist()
+    looting.player.pos = heist_vault_point()
+    looting.player.body_yaw = 0.3
+    looting.cam.yaw = 0.3
+    looting.heist.phase = HEIST_LOOTING
+    looting.heist.loot = 1.35
+    looting.heist.alarm = true
+    looting.heist.wave_t = 1.0
+    looting.time = 0.9
+    looting.bots[0].hp = 5
+    looting.bots[0].pos = v3(-6.9, 3.2, -1.0)
+    update_camera(mut looting, input)
+    let looting_count = hh_render_checked(looting, mut data)
+    let _ = dbg(looting_count)
+
+    // ESCAPE with full bags and the alarm live.
+    let escape = hh_heist()
+    escape.heist.phase = HEIST_ESCAPE
+    escape.heist.loot = 3.0
+    escape.heist.alarm = true
+    escape.heist.elapsed = 123.45
+    escape.time = 1.1
+    escape.player.pos = v3(0.0, 0.0, 15.0)
+    escape.player.body_yaw = std.f32.PI * 0.75
+    escape.cam.yaw = std.f32.PI * 0.75
+    update_camera(mut escape, input)
+    let escape_count = hh_render_checked(escape, mut data)
+    let _ = dbg(escape_count)
+
+    // ESCAPE looking away from the extraction marker.
+    let escape_away = hh_heist()
+    escape_away.heist.phase = HEIST_ESCAPE
+    escape_away.heist.loot = 3.0
+    escape_away.heist.alarm = true
+    escape_away.player.pos = v3(0.0, 0.0, 15.0)
+    escape_away.player.body_yaw = 0.0
+    escape_away.cam.yaw = 0.0
+    update_camera(mut escape_away, input)
+    let _ = hh_render_checked(escape_away, mut data)
+
+    // WON overlay.
+    let won = hh_heist()
+    won.player.pos = heist_extraction_point()
+    won.player.body_yaw = 0.0
+    won.cam.yaw = 0.0
+    won.heist.phase = HEIST_WON
+    won.heist.loot = 3.0
+    won.heist.alarm = true
+    won.score = 12345
+    update_camera(mut won, input)
+    let won_count = hh_render_checked(won, mut data)
+    let _ = dbg(won_count)
+
+    // FAILED overlay via hurt_player at low hp.
+    let failed = hh_heist()
+    failed.heist.phase = HEIST_LOOTING
+    failed.heist.elapsed = 42.0
+    failed.player.hp = 1
+    failed.player.invuln_t = 0.0
+    hurt_player(mut failed, ZONE_BODY)
+    assert failed.heist.phase == HEIST_FAILED
+    update_camera(mut failed, input)
+    let failed_count = hh_render_checked(failed, mut data)
+    let _ = dbg(failed_count)
+}
+
+test "busy heist frame with all guards and both waves stays under the host limit" {
+    let s = hh_heist()
+    let input = hh_input()
+    // Stand in the vault, invulnerable, until both waves have arrived.
+    s.player.pos = heist_vault_point()
+    s.player.invuln_t = 1000.0
+    for _ in 0..1210 {
+        step_heist(mut s, input)
+    }
+    assert s.heist.phase == HEIST_ESCAPE
+    assert s.heist.alarm
+    assert s.heist.wave == HEIST_MAX_WAVES
+    assert s.bots.len() == 4 + 2 * HEIST_WAVE_SIZE.to_u64()
+    for i in 0..s.bots.len() {
+        assert s.bots[i].alive
+        assert s.bots[i].hp > 0
+    }
+    // Back to the start looking toward the house, as at the beginning of a run.
+    s.player.pos = heist_start_point()
+    s.player.body_yaw = heist_start_yaw()
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.cam.yaw = heist_start_yaw()
+    s.cam.pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    s.cam.recoil_pitch = 0.0
+    update_camera(mut s, input)
+    let data: Vec<f32> = Vec.filled(HH_FLOATS, 0.0)
+    let count = hh_render_checked(s, mut data)
+    let _ = dbg(count)
+}
+
+test "range and PvE initial renders keep their vertex counts and invariants" {
+    let data: Vec<f32> = Vec.filled(HH_FLOATS, 0.0)
+    let range = new_state()
+    let range_count = hh_render_checked(range, mut data)
+    let _ = dbg(range_count)
+    assert range_count == HH_RANGE_BASELINE
+
+    let pve = new_state()
+    start_pve(mut pve)
+    let pve_count = hh_render_checked(pve, mut data)
+    let _ = dbg(pve_count)
+    assert pve_count == HH_PVE_BASELINE
+}

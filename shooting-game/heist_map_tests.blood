@@ -1,0 +1,314 @@
+namespace shooter
+
+// Checks for the heist site geometry in heist_map.blood.
+
+priv fn hm_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn hm_strict_inside(b: Solid, p: V3) -> bool {
+    if p.x <= b.min.x || p.x >= b.max.x { return false }
+    if p.y <= b.min.y || p.y >= b.max.y { return false }
+    if p.z <= b.min.z || p.z >= b.max.z { return false }
+    true
+}
+
+priv fn hm_bodies_overlap(a: Solid, b: Solid) -> bool {
+    let eps: f32 = 0.0001
+    let x = std.f32.min(a.max.x, b.max.x) - std.f32.max(a.min.x, b.min.x) > eps
+    let y = std.f32.min(a.max.y, b.max.y) - std.f32.max(a.min.y, b.min.y) > eps
+    let z = std.f32.min(a.max.z, b.max.z) - std.f32.max(a.min.z, b.min.z) > eps
+    x && y && z
+}
+
+priv fn hm_has(solids: Vec<Solid>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> bool {
+    for b in solids {
+        if hm_near(b.min.x, x0) && hm_near(b.max.x, x1)
+            && hm_near(b.min.y, y0) && hm_near(b.max.y, y1)
+            && hm_near(b.min.z, z0) && hm_near(b.max.z, z1) {
+            return true
+        }
+    }
+    false
+}
+
+/// True when a 0.35 m radius cylinder from feet to 1.8 m clear of solids.
+priv fn hm_standing_clear(solids: Vec<Solid>, p: V3, radius: f32) -> bool {
+    for b in solids {
+        let blocks_height = b.max.y > p.y + 0.001 && b.min.y < p.y + 1.8 - 0.001
+        if blocks_height {
+            let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+            let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+            if dx * dx + dz * dz < radius * radius - 0.0001 { return false }
+        }
+    }
+    true
+}
+
+test "heist map has 99 solids and no two bodies overlap in volume" {
+    let solids = heist_solids()
+    assert solids.len() == 99
+    for i in 0..solids.len() {
+        let start = i + 1
+        for j in start..solids.len() {
+            assert !hm_bodies_overlap(solids[i], solids[j])
+        }
+    }
+}
+
+test "heist ladders sit on matching faces, climb clear and land supported" {
+    let solids = heist_solids()
+    let ladders = heist_ladders()
+    assert ladders.len() == 3
+    for i in 0..ladders.len() {
+        let l = ladders[i]
+        assert hm_near(length(l.normal), 1.0)
+        assert hm_near(l.normal.y, 0.0)
+        assert hm_near(l.base.y, 0.0)
+        assert hm_near(l.top, 3.2)
+        let base_ok: bool = false
+        let top_ok: bool = false
+        for b in solids {
+            if l.normal.x < -0.5 {
+                if hm_near(l.base.x, b.min.x)
+                    && l.base.z >= b.min.z - 0.001 && l.base.z <= b.max.z + 0.001 {
+                    if l.base.y >= b.min.y - 0.001 && l.base.y <= b.max.y + 0.001 { base_ok = true }
+                    if hm_near(b.max.y, l.top) && l.top >= b.min.y - 0.001 { top_ok = true }
+                }
+            } else if l.normal.x > 0.5 {
+                if hm_near(l.base.x, b.max.x)
+                    && l.base.z >= b.min.z - 0.001 && l.base.z <= b.max.z + 0.001 {
+                    if l.base.y >= b.min.y - 0.001 && l.base.y <= b.max.y + 0.001 { base_ok = true }
+                    if hm_near(b.max.y, l.top) && l.top >= b.min.y - 0.001 { top_ok = true }
+                }
+            } else if l.normal.z < -0.5 {
+                if hm_near(l.base.z, b.min.z)
+                    && l.base.x >= b.min.x - 0.001 && l.base.x <= b.max.x + 0.001 {
+                    if l.base.y >= b.min.y - 0.001 && l.base.y <= b.max.y + 0.001 { base_ok = true }
+                    if hm_near(b.max.y, l.top) && l.top >= b.min.y - 0.001 { top_ok = true }
+                }
+            } else if l.normal.z > 0.5 {
+                if hm_near(l.base.z, b.max.z)
+                    && l.base.x >= b.min.x - 0.001 && l.base.x <= b.max.x + 0.001 {
+                    if l.base.y >= b.min.y - 0.001 && l.base.y <= b.max.y + 0.001 { base_ok = true }
+                    if hm_near(b.max.y, l.top) && l.top >= b.min.y - 0.001 { top_ok = true }
+                }
+            }
+        }
+        assert base_ok
+        assert top_ok
+
+        let cx = l.base.x + l.normal.x * 0.35
+        let cz = l.base.z + l.normal.z * 0.35
+        for k in 0..9 {
+            let frac = k.to_f32() / 8.0
+            let y = l.base.y + (l.top - l.base.y) * frac
+            let p = v3(cx, y, cz)
+            for b in solids {
+                assert !hm_strict_inside(b, p)
+            }
+        }
+
+        let lx = l.base.x - l.normal.x * 0.45
+        let lz = l.base.z - l.normal.z * 0.45
+        let landing = v3(lx, l.top, lz)
+        let supported: bool = false
+        for b in solids {
+            assert !hm_strict_inside(b, landing)
+            if hm_near(b.max.y, l.top)
+                && lx >= b.min.x && lx <= b.max.x
+                && lz >= b.min.z && lz <= b.max.z {
+                supported = true
+            }
+        }
+        assert supported
+        assert hm_standing_clear(solids, landing, 0.3)
+        for k in 0..18 {
+            let y = l.top + 0.05 + k.to_f32() * 0.1
+            let p = v3(lx, y, lz)
+            for b in solids {
+                assert !hm_strict_inside(b, p)
+            }
+        }
+    }
+}
+
+test "heist house has two stories, clear vault and clear start/extract/spawns" {
+    let solids = heist_solids()
+    // Slab top at 3.2 and roof top at 6.4.
+    assert hm_has(solids, -11.0, 11.0, 3.0, 3.2, -8.0, 8.0)
+    assert hm_has(solids, -11.0, 11.0, 6.2, 6.4, -8.0, 8.0)
+    // Upper exterior walls span 3.2..6.2.
+    assert hm_has(solids, -11.0, 11.0, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -11.0, 0.0, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, 2.0, 11.0, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, -7.6, 5.0)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, 7.0, 7.6)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, -7.6, -2.0)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, 0.0, 7.6)
+    // Ground exterior walls span 0..3.0.
+    assert hm_has(solids, -11.0, -0.9, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, 0.9, 11.0, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, -11.0, -1.0, 0.0, 3.0, -8.0, -7.6)
+    assert hm_has(solids, 1.0, 11.0, 0.0, 3.0, -8.0, -7.6)
+
+    let vault = heist_vault_point()
+    assert hm_near(vault.x, -6.9)
+    assert hm_near(vault.y, 3.2)
+    assert hm_near(vault.z, -5.15)
+    let vault_supported: bool = false
+    for b in solids {
+        if hm_near(b.max.y, 3.2)
+            && vault.x >= b.min.x && vault.x <= b.max.x
+            && vault.z >= b.min.z && vault.z <= b.max.z {
+            vault_supported = true
+        }
+    }
+    assert vault_supported
+    assert hm_standing_clear(solids, vault, 0.35)
+
+    let start = heist_start_point()
+    assert hm_near(start.x, -23.5) && hm_near(start.y, 0.0) && hm_near(start.z, 25.5)
+    assert hm_standing_clear(solids, start, 0.35)
+    let extraction = heist_extraction_point()
+    assert hm_near(extraction.x, 20.0) && hm_near(extraction.y, 0.0) && hm_near(extraction.z, 24.0)
+    assert hm_standing_clear(solids, extraction, 0.35)
+
+    let spawns = heist_reinforce_spawns()
+    assert spawns.len() == 6
+    for p in spawns {
+        assert hm_near(p.y, 0.0)
+        assert hm_near(p.z, 28.0)
+        assert hm_standing_clear(solids, p, 0.35)
+    }
+
+    // Sheds are 2.4 m high with low vents; each roof has clear standing room.
+    assert hm_has(solids, -23.0, -19.0, 0.0, 2.4, 3.0, 7.5)
+    assert hm_has(solids, 14.2, 18.2, 0.0, 2.4, 8.4, 12.4)
+    assert hm_has(solids, -21.4, -20.6, 2.4, 3.2, 4.2, 5.0)
+    assert hm_has(solids, 15.8, 16.8, 2.4, 3.1, 9.4, 10.4)
+    assert hm_standing_clear(solids, v3(-21.0, 2.4, 6.2), 0.35)
+    assert hm_standing_clear(solids, v3(16.2, 2.4, 11.4), 0.35)
+}
+
+test "heist patrol routes are clear for a 0.35 m body" {
+    let solids = heist_solids()
+    assert heist_guard_count() == 4
+    let steps: u64 = 64
+    for i in 0..heist_guard_count() {
+        let route = heist_guard_patrol(i)
+        let a = route.0
+        let b = route.1
+        for k in 0..steps + 1 {
+            let t = k.to_f32() / steps.to_f32()
+            let p = lerp(a, b, t)
+            assert hm_near(p.y, 0.0)
+            assert hm_standing_clear(solids, p, 0.35)
+        }
+    }
+}
+
+test "heist ladders and helper functions return documented coordinates" {
+    let ladders = heist_ladders()
+    assert ladders.len() == 3
+    assert hm_near(ladders[0].base.x, -11.0) && hm_near(ladders[0].base.y, 0.0)
+        && hm_near(ladders[0].base.z, 6.0)
+    assert hm_near(ladders[0].normal.x, -1.0) && hm_near(ladders[0].normal.y, 0.0)
+        && hm_near(ladders[0].normal.z, 0.0)
+    assert hm_near(ladders[0].top, 3.2)
+    assert hm_near(ladders[1].base.x, 1.0) && hm_near(ladders[1].base.y, 0.0)
+        && hm_near(ladders[1].base.z, -8.0)
+    assert hm_near(ladders[1].normal.x, 0.0) && hm_near(ladders[1].normal.y, 0.0)
+        && hm_near(ladders[1].normal.z, -1.0)
+    assert hm_near(ladders[1].top, 3.2)
+    assert hm_near(ladders[2].base.x, 11.0) && hm_near(ladders[2].base.y, 0.0)
+        && hm_near(ladders[2].base.z, -1.0)
+    assert hm_near(ladders[2].normal.x, 1.0) && hm_near(ladders[2].normal.y, 0.0)
+        && hm_near(ladders[2].normal.z, 0.0)
+    assert hm_near(ladders[2].top, 3.2)
+
+    let start = heist_start_point()
+    assert hm_near(start.x, -23.5) && hm_near(start.y, 0.0) && hm_near(start.z, 25.5)
+    let yaw = heist_start_yaw()
+    assert hm_near(yaw, std.f32.atan2(23.5, 25.5))
+    let to_origin = normalize(sub(v3(0.0, 0.0, 0.0), start))
+    let fwd = forward_of(yaw, 0.0)
+    assert hm_near(to_origin.x, fwd.x)
+    assert hm_near(to_origin.z, fwd.z)
+
+    let vault = heist_vault_point()
+    assert hm_near(vault.x, -6.9) && hm_near(vault.y, 3.2) && hm_near(vault.z, -5.15)
+    let extraction = heist_extraction_point()
+    assert hm_near(extraction.x, 20.0) && hm_near(extraction.y, 0.0)
+        && hm_near(extraction.z, 24.0)
+
+    assert heist_guard_count() == HEIST_GUARD_COUNT.to_u64()
+    let p0 = heist_guard_patrol(0)
+    assert hm_near(p0.0.x, 2.5) && hm_near(p0.0.z, 19.5)
+    assert hm_near(p0.1.x, 9.5) && hm_near(p0.1.z, 19.5)
+    let p1 = heist_guard_patrol(1)
+    assert hm_near(p1.0.x, -16.5) && hm_near(p1.0.z, 0.0)
+    assert hm_near(p1.1.x, -16.5) && hm_near(p1.1.z, 10.0)
+    let p2 = heist_guard_patrol(2)
+    assert hm_near(p2.0.x, 13.0) && hm_near(p2.0.z, 5.0)
+    assert hm_near(p2.1.x, 13.0) && hm_near(p2.1.z, 13.0)
+    let p3 = heist_guard_patrol(3)
+    assert hm_near(p3.0.x, -0.3) && hm_near(p3.0.z, -2.5)
+    assert hm_near(p3.1.x, 0.3) && hm_near(p3.1.z, 5.5)
+    let fallback = heist_guard_patrol(17)
+    assert hm_near(fallback.0.x, p0.0.x) && hm_near(fallback.0.z, p0.0.z)
+    assert hm_near(fallback.1.x, p0.1.x) && hm_near(fallback.1.z, p0.1.z)
+
+    assert heist_guard_kind(0) == RIFLE
+    assert heist_guard_kind(1) == PISTOL
+    assert heist_guard_kind(2) == SHOTGUN
+    assert heist_guard_kind(3) == RIFLE
+    assert heist_guard_kind(99) == RIFLE
+
+    let spawns = heist_reinforce_spawns()
+    assert spawns.len() == 6
+    let xs: [f32; 6] = [-14.0, -8.0, -2.0, 4.0, 10.0, 16.0]
+    for i in 0..spawns.len() {
+        assert hm_near(spawns[i].x, xs[i])
+        assert hm_near(spawns[i].y, 0.0)
+        assert hm_near(spawns[i].z, 28.0)
+    }
+
+    assert heist_wave_kind(0) == RIFLE
+    assert heist_wave_kind(1) == PISTOL
+    assert heist_wave_kind(2) == RIFLE
+    assert heist_wave_kind(3) == SHOTGUN
+    assert heist_wave_kind(4) == RIFLE
+    assert heist_wave_kind(5) == PISTOL
+    assert heist_wave_kind(6) == RIFLE
+    assert heist_wave_kind(7) == SHOTGUN
+    assert heist_wave_kind(8) == RIFLE
+    assert heist_wave_kind(9) == PISTOL
+}
+
+test "heist idle state and bot defaults are wired into state" {
+    assert EV_HEIST_ALARM == 1024
+    assert EV_HEIST_END == 2048
+    assert EV_HEIST_FAIL == 4096
+    assert MODE_HEIST == 2
+    assert HEIST_BAGS == 3
+    assert HEIST_MAX_WAVES == 2
+    assert HEIST_WAVE_SIZE == 4
+    let idle = heist_idle()
+    assert idle.phase == HEIST_INFILTRATE
+    assert idle.elapsed == 0.0
+    assert idle.loot == 0.0
+    assert !idle.alarm
+    assert idle.wave_t == 0.0
+    assert idle.wave == 0
+
+    let s = new_state()
+    assert s.heist.phase == HEIST_INFILTRATE
+    assert s.heist.loot == 0.0
+    assert !s.heist.alarm
+    assert s.heist.wave == 0
+    let b = make_bot(0, RIFLE, v3(1.0, 0.0, 2.0), 0)
+    assert b.role == HEIST_BOT_PVE
+    assert hm_near(b.patrol_a.x, 1.0) && hm_near(b.patrol_a.z, 2.0)
+    assert hm_near(b.patrol_b.x, 1.0) && hm_near(b.patrol_b.z, 2.0)
+    assert b.patrol_to_b
+    assert !b.alert
+}

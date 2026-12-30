@@ -1,0 +1,165 @@
+namespace shooter
+
+// Integration tests for the Heist ladders using the real player simulation.
+
+priv fn hl_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn hl_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.002 }
+
+priv fn hl_fresh() -> State {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    s.player.invuln_t = 1000.0
+    s
+}
+
+/// True when a 0.35 m radius, 1.8 m tall body at `p` clears every solid.
+priv fn hl_standing_clear(solids: Vec<Solid>, p: V3) -> bool {
+    let radius: f32 = 0.35
+    let height: f32 = 1.8
+    for b in solids {
+        let blocks_height = p.y < b.max.y - 0.01 && p.y + height > b.min.y
+        if blocks_height {
+            let dx = p.x - clampf(p.x, b.min.x, b.max.x)
+            let dz = p.z - clampf(p.z, b.min.z, b.max.z)
+            if dx * dx + dz * dz < radius * radius - 0.0001 { return false }
+        }
+    }
+    true
+}
+
+test "all three heist ladders climb from the ground to the second floor" {
+    let ladders = heist_ladders()
+    assert ladders.len() == 3
+    let solids = heist_solids()
+    for i in 0..ladders.len() {
+        let l = ladders[i]
+        let s = hl_fresh()
+        let sx = l.base.x + l.normal.x * 0.35
+        let sz = l.base.z + l.normal.z * 0.35
+        s.player.pos = v3(sx, l.base.y, sz)
+        s.player.vel = v3(0.0, 0.0, 0.0)
+        s.player.vel_y = 0.0
+        s.player.speed = 0.0
+        s.player.on_ground = true
+        s.climb = climb_idle()
+        let inward = v3(0.0 - l.normal.x, 0.0, 0.0 - l.normal.z)
+        let yaw = std.f32.atan2(inward.x, 0.0 - inward.z)
+        s.cam.yaw = yaw
+        s.player.body_yaw = yaw
+        assert dot(forward_of(yaw, 0.0), inward) > 0.99
+
+        let input = hl_input()
+        input.move_z = 1.0
+        let saw_ladder = false
+        let finished = false
+        let frames: u64 = 0
+        while frames < 600 {
+            step_heist(mut s, input)
+            frames += 1
+            if s.climb.mode == CLIMB_LADDER { saw_ladder = true }
+            if saw_ladder && s.climb.mode == CLIMB_NONE && s.player.on_ground {
+                finished = true
+                break
+            }
+        }
+        assert finished
+        assert saw_ladder
+        assert frames < 600
+        assert s.climb.mode == CLIMB_NONE
+        assert s.player.on_ground
+        assert hl_near(s.player.pos.y, l.top)
+        assert hl_near(s.player.pos.y, 3.2)
+        let lx = l.base.x - l.normal.x * 0.45
+        let lz = l.base.z - l.normal.z * 0.45
+        assert std.f32.abs(s.player.pos.x - lx) < 0.06
+        assert std.f32.abs(s.player.pos.z - lz) < 0.06
+        assert hl_standing_clear(solids, s.player.pos)
+    }
+}
+
+test "ladder C mounts from the upper landing, descends and steps off" {
+    let ladders = heist_ladders()
+    assert ladders.len() == 3
+    let l = ladders[2]
+    // Ladder C (east): base (11, 0, -1), normal (+1, 0, 0).
+    assert hl_near(l.base.x, 11.0)
+    assert hl_near(l.base.z, 0.0 - 1.0)
+    assert hl_near(l.normal.x, 1.0)
+    assert hl_near(l.normal.z, 0.0)
+
+    let s = hl_fresh()
+    let lx = l.base.x - l.normal.x * 0.45
+    let lz = l.base.z - l.normal.z * 0.45
+    s.player.pos = v3(lx, l.top, lz)
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.speed = 0.0
+    s.player.on_ground = true
+    s.climb = climb_idle()
+    // Face outward so move_z = 1 points along the ladder normal.
+    let yaw = std.f32.atan2(l.normal.x, 0.0 - l.normal.z)
+    s.cam.yaw = yaw
+    s.player.body_yaw = yaw
+    assert dot(forward_of(yaw, 0.0), l.normal) > 0.99
+
+    let input = hl_input()
+    input.move_z = 1.0
+    let saw_mount = false
+    let saw_ladder = false
+    let mount_frames: u64 = 0
+    while mount_frames < 120 {
+        step_heist(mut s, input)
+        mount_frames += 1
+        if s.climb.mode == CLIMB_MOUNT { saw_mount = true }
+        if s.climb.mode == CLIMB_LADDER {
+            saw_ladder = true
+            break
+        }
+    }
+    assert saw_mount
+    assert saw_ladder
+    assert s.climb.mode == CLIMB_LADDER
+    assert hl_near(s.player.pos.y, l.top - 0.9)
+    assert hl_near(s.player.pos.y, 2.3)
+
+    // W scrolled up during the mount; now reverse to descend.
+    input.move_z = 0.0 - 1.0
+    let finished = false
+    let down_frames: u64 = 0
+    while down_frames < 400 {
+        step_heist(mut s, input)
+        down_frames += 1
+        if s.climb.mode == CLIMB_NONE && s.player.on_ground {
+            finished = true
+            break
+        }
+    }
+    assert finished
+    assert s.climb.mode == CLIMB_NONE
+    assert s.player.on_ground
+    assert hl_near(s.player.pos.y, l.base.y)
+    let ex = l.base.x + l.normal.x * 0.6
+    let ez = l.base.z + l.normal.z * 0.6
+    assert std.f32.abs(s.player.pos.x - ex) < 0.08
+    assert std.f32.abs(s.player.pos.z - ez) < 0.08
+}

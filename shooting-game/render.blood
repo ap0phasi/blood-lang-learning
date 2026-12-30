@@ -673,10 +673,43 @@ priv fn rifle_dir(s: State) -> V3 {
     forward_of(s.player.body_yaw, pitch)
 }
 
+/// Two-piece sleeve from `shoulder` to `hand` with a dropped, forward elbow,
+/// ending in a short skin-coloured hand band.
+priv fn bent_arm(
+    mut pen: Pen,
+    mut out: [f32],
+    r: V3,
+    f: V3,
+    side: f32,
+    shoulder: V3,
+    hand: V3,
+    elbow_out: f32,
+    elbow_drop: f32,
+    elbow_forward: f32,
+    half: f32,
+    jacket: V3,
+    skin: V3,
+) {
+    let elbow = add(
+        shoulder,
+        add(
+            scale(r, elbow_out * side),
+            add(v3(0.0, 0.0 - elbow_drop, 0.0), scale(f, elbow_forward)),
+        ),
+    )
+    let d = sub(hand, elbow)
+    let dist = length(d)
+    let dir = if dist > 0.001 { scale(d, 1.0 / dist) } else { f }
+    limb(mut pen, mut out, shoulder, elbow, half, jacket)
+    limb(mut pen, mut out, elbow, sub(hand, scale(dir, 0.05)), half, jacket)
+    limb(mut pen, mut out, sub(hand, scale(dir, 0.05)), add(hand, scale(dir, 0.05)), 0.055, skin)
+}
+
 priv fn draw_rifle(
     mut pen: Pen,
     mut out: [f32],
     r: V3,
+    f: V3,
     side: f32,
     dir: V3,
     tip: V3,
@@ -688,20 +721,19 @@ priv fn draw_rifle(
 ) {
     let grip = sub(tip, scale(dir, 0.5))
     let hold = sub(tip, scale(dir, 0.24))
-    limb(mut pen, mut out, shoulder_side, grip, 0.07, jacket)
-    limb(mut pen, mut out, shoulder_other, sub(hold, scale(r, 0.07 * side)), 0.07, jacket)
     limb(mut pen, mut out, sub(tip, scale(dir, 0.75)), sub(tip, scale(dir, 0.22)), 0.045, metal)
     limb(mut pen, mut out, sub(tip, scale(dir, 0.22)), tip, 0.022, metal)
     let mag = sub(tip, scale(dir, 0.38))
     limb(mut pen, mut out, mag, sub(mag, v3(0.0, 0.17, 0.0)), 0.03, metal)
-    limb(mut pen, mut out, sub(grip, scale(dir, 0.05)), add(grip, scale(dir, 0.05)), 0.065, skin)
-    limb(mut pen, mut out, sub(hold, scale(dir, 0.05)), add(hold, scale(dir, 0.05)), 0.06, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_side, grip, 0.10, 0.22, 0.02, 0.07, jacket, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_other, sub(hold, scale(r, 0.07 * side)), 0.06, 0.18, 0.24, 0.07, jacket, skin)
 }
 
 priv fn draw_pistol(
     mut pen: Pen,
     mut out: [f32],
     r: V3,
+    f: V3,
     side: f32,
     dir: V3,
     tip: V3,
@@ -724,15 +756,16 @@ priv fn draw_pistol(
     let grip_hand = add(grip_top, scale(up, -0.11))
     let hand_side = add(grip_hand, scale(r, 0.02 * side))
     let hand_other = add(grip_hand, scale(r, -0.065 * side))
-    limb(mut pen, mut out, shoulder_side, sub(hand_side, scale(dir, 0.035)), 0.05, jacket)
-    limb(mut pen, mut out, shoulder_other, sub(hand_other, scale(dir, 0.035)), 0.05, jacket)
-    limb(mut pen, mut out, sub(hand_side, scale(dir, 0.055)), add(hand_side, scale(dir, 0.055)), 0.058, skin)
-    limb(mut pen, mut out, sub(hand_other, scale(dir, 0.055)), add(hand_other, scale(dir, 0.055)), 0.052, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_side, hand_side, 0.10, 0.22, 0.02, 0.05, jacket, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_other, hand_other, 0.06, 0.18, 0.24, 0.05, jacket, skin)
 }
 
 priv fn draw_shotgun(
     mut pen: Pen,
     mut out: [f32],
+    r: V3,
+    f: V3,
+    side: f32,
     dir: V3,
     tip: V3,
     shoulder_side: V3,
@@ -750,15 +783,14 @@ priv fn draw_shotgun(
     limb(mut pen, mut out, sub(pump, scale(dir, 0.13)), add(pump, scale(dir, 0.13)), 0.048, wood)
     let grip_hand = add(sub(tip, scale(dir, 0.63)), scale(up, -0.04))
     let pump_hand = add(pump, scale(up, -0.01))
-    limb(mut pen, mut out, shoulder_side, grip_hand, 0.07, jacket)
-    limb(mut pen, mut out, shoulder_other, pump_hand, 0.07, jacket)
-    limb(mut pen, mut out, sub(grip_hand, scale(dir, 0.05)), add(grip_hand, scale(dir, 0.05)), 0.065, skin)
-    limb(mut pen, mut out, sub(pump_hand, scale(dir, 0.05)), add(pump_hand, scale(dir, 0.05)), 0.06, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_side, grip_hand, 0.10, 0.22, 0.02, 0.07, jacket, skin)
+    bent_arm(mut pen, mut out, r, f, side, shoulder_other, pump_hand, 0.06, 0.18, 0.24, 0.07, jacket, skin)
 }
 
 /// Weapon model pivoting on the muzzle, with both arms holding it.
 priv fn draw_arms(mut pen: Pen, mut out: [f32], s: State) {
     let r = right_of(s.player.body_yaw)
+    let f = forward_of(s.player.body_yaw, 0.0)
     let up = v3(0.0, 1.0, 0.0)
     let side = s.cam.side
     let drop = CROUCH_DROP * clampf(s.player.crouch_t, 0.0, 1.0)
@@ -768,16 +800,16 @@ priv fn draw_arms(mut pen: Pen, mut out: [f32], s: State) {
     let dip_p = clampf(s.weapon.switch_left / SWITCH_DIP_TIME, 0.0, 1.0)
     let dip = dip_p * dip_p * (3.0 - 2.0 * dip_p)
     let dir = normalize(add(rifle_dir(s), scale(up, -0.6 * dip)))
-    let tip = add(muzzle_pos(s), scale(up, -0.30 * dip))
+    let tip = add(gun_muzzle(s), scale(up, -0.30 * dip))
     let jacket = v3(0.62, 0.30, 0.14)
     let skin = v3(0.86, 0.66, 0.50)
     let metal = v3(0.13, 0.14, 0.16)
     if s.weapon.kind == PISTOL {
-        draw_pistol(mut pen, mut out, r, side, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
+        draw_pistol(mut pen, mut out, r, f, side, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
     } else if s.weapon.kind == SHOTGUN {
-        draw_shotgun(mut pen, mut out, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
+        draw_shotgun(mut pen, mut out, r, f, side, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
     } else {
-        draw_rifle(mut pen, mut out, r, side, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
+        draw_rifle(mut pen, mut out, r, f, side, dir, tip, shoulder_side, shoulder_other, jacket, skin, metal)
     }
 }
 
@@ -1088,7 +1120,7 @@ priv fn draw_sparks(mut pen: Pen, mut out: [f32], sparks: Vec<Spark>) {
 priv fn draw_flash(mut pen: Pen, mut out: [f32], s: State) {
     if s.weapon.flash_t <= 0.0 || s.weapon.switch_left > 0.0 { return }
     let size: f32 = if s.weapon.kind == SHOTGUN { 1.65 } else if s.weapon.kind == PISTOL { 0.55 } else { 1.0 }
-    let centre = add(muzzle_pos(s), scale(rifle_dir(s), 0.04 * size))
+    let centre = add(gun_muzzle(s), scale(rifle_dir(s), 0.04 * size))
     let core = v3(1.0, 0.97, 0.75)
     let fringe = v3(1.0, 0.55, 0.1)
     let turn = s.time * 37.0

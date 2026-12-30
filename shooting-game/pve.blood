@@ -40,10 +40,15 @@ pub fn make_bot(id: u32, kind: u32, pos: V3, spawn_at: u32) -> Bot {
         strafe_t: 0.0,
         think_t: 0.0,
         spawn_at,
+        role: HEIST_BOT_PVE,
+        patrol_a: pos,
+        patrol_b: pos,
+        patrol_to_b: true,
+        alert: false,
     }
 }
 
-priv fn reset_weapon(mut s: State) {
+pub fn reset_weapon(mut s: State) {
     s.weapon.ammo = [spec_of(RIFLE).mag, spec_of(PISTOL).mag, spec_of(SHOTGUN).mag]
     s.weapon.cooldown = 0.0
     s.weapon.reload_left = 0.0
@@ -144,11 +149,24 @@ pub fn step_pve(mut s: State, input: Input) {
 }
 
 pub fn hurt_player(mut s: State, zone: u32) {
+    let heist = s.mode == MODE_HEIST
+    if heist && (s.heist.phase == HEIST_WON || s.heist.phase == HEIST_FAILED) { return }
     if s.player.invuln_t > 0.0 || s.player.dead_t > 0.0 { return }
     let dmg = zone_damage(zone)
     s.player.hp -= dmg
     s.events |= EV_HURT
     s.player.hurt_t = 0.4
+    if s.player.hp <= 0 && heist {
+        s.player.hp = 0
+        s.player.dead_t = 1.0
+        s.deaths += 1
+        s.player.stun_t = 0.0
+        s.climb = climb_idle()
+        s.heist.phase = HEIST_FAILED
+        s.score = 0
+        s.events |= EV_HEIST_END | EV_HEIST_FAIL
+        return
+    }
     if s.player.hp <= 0 {
         s.player.hp = 0
         s.player.dead_t = PLAYER_RESPAWN
@@ -172,8 +190,10 @@ pub fn hurt_bot(mut s: State, idx: u64, zone: u32) {
     if idx >= s.bots.len() { return }
     let b = s.bots[idx]
     if !b.alive { return }
+    let heist = s.mode == MODE_HEIST
     let dmg = zone_damage(zone)
     b.flash_t = 0.12
+    if heist { b.alert = true }
     s.events |= EV_HIT
     s.weapon.hit_t = 0.12
     s.weapon.hit_zone = zone
@@ -181,9 +201,13 @@ pub fn hurt_bot(mut s: State, idx: u64, zone: u32) {
         b.hp = 0
         b.alive = false
         b.down_t = 0.6
-        b.respawn_t = BOT_RESPAWN
         s.kills += 1
-        if zone == ZONE_HEAD { s.score += 150 } else { s.score += 100 }
+        if heist {
+            b.respawn_t = 0.0
+        } else {
+            b.respawn_t = BOT_RESPAWN
+            if zone == ZONE_HEAD { s.score += 150 } else { s.score += 100 }
+        }
         s.events |= EV_KILL
         s.weapon.kill_t = 0.3
     } else {

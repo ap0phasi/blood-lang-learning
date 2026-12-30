@@ -1,0 +1,172 @@
+namespace shooter
+
+// Heist mode rules: setup, loot/alarm/waves, extraction and timeout score.
+
+/// A heist bot: a PvE bot with a role, patrol route and alert flag.
+pub fn make_heist_bot(id: u32, kind: u32, pos: V3, role: u32, a: V3, b: V3, alert: bool) -> Bot {
+    let bot = make_bot(id, kind, pos, 0)
+    bot.role = role
+    bot.patrol_a = a
+    bot.patrol_b = b
+    bot.patrol_to_b = true
+    bot.alert = alert
+    bot
+}
+
+pub fn start_heist(mut s: State) {
+    s.mode = MODE_HEIST
+    s.solids = heist_solids()
+    s.ladders = heist_ladders()
+    s.targets.clear()
+    s.tracers.clear()
+    s.sparks.clear()
+    s.kills = 0
+    s.deaths = 0
+    s.score = 0
+    s.events = 0
+    s.time = 0.0
+    s.heist = heist_idle()
+    s.player.pos = heist_start_point()
+    s.player.body_yaw = heist_start_yaw()
+    s.player.hp = FIGHTER_HP
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.speed = 0.0
+    s.player.walk_phase = 0.0
+    s.player.on_ground = true
+    s.player.crouched = false
+    s.player.crouch_t = 0.0
+    s.player.crouch_was = false
+    s.player.jump_spent = false
+    s.player.stun_t = 0.0
+    s.player.hurt_t = 0.0
+    s.player.dead_t = 0.0
+    s.player.invuln_t = 0.0
+    s.climb = climb_idle()
+    s.cam.yaw = heist_start_yaw()
+    s.cam.pitch = 0.0
+    s.cam.aim_t = 0.0
+    s.cam.recoil_pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    s.cam.side = 1.0
+    s.cam.side_t = 1.0
+    s.cam.swap_was = false
+    s.cam.fov = 1.05
+    s.weapon.kind = RIFLE
+    reset_weapon(mut s)
+    let bots: Vec<Bot> = []
+    for i in 0..heist_guard_count() {
+        let route = heist_guard_patrol(i)
+        bots.push(make_heist_bot(
+            i.to_u32(),
+            heist_guard_kind(i),
+            route.0,
+            HEIST_BOT_GUARD,
+            route.0,
+            route.1,
+            false,
+        ))
+    }
+    s.bots = bots
+}
+
+/// Time bonus: `50_000 - 500 * elapsed`, clamped at zero.
+pub fn heist_time_score(elapsed: f32) -> u32 {
+    let penalty = (std.f32.max(elapsed, 0.0) * HEIST_SCORE_PER_SEC.to_f32()).to_u32_sat()
+    if penalty >= HEIST_SCORE_BASE { 0 } else { HEIST_SCORE_BASE - penalty }
+}
+
+/// Fills the bags while the player stands inside the 3D vault radius.
+priv fn update_heist_loot(mut s: State, dt: f32) {
+    if dt <= 0.0 { return }
+    if s.heist.phase != HEIST_INFILTRATE && s.heist.phase != HEIST_LOOTING { return }
+    let d = length(sub(s.player.pos, heist_vault_point()))
+    if d > HEIST_LOOT_RADIUS { return }
+    if !s.heist.alarm {
+        s.heist.alarm = true
+        s.heist.wave_t = HEIST_REINFORCE_DELAY
+        s.events |= EV_HEIST_ALARM
+    }
+    let loot = std.f32.min(s.heist.loot + dt / HEIST_BAG_TIME, HEIST_BAGS.to_f32())
+    s.heist.loot = loot
+    if loot >= HEIST_BAGS.to_f32() {
+        s.heist.loot = 3.0
+        s.heist.phase = HEIST_ESCAPE
+    } else {
+        s.heist.phase = HEIST_LOOTING
+    }
+}
+
+/// Spawns one reinforcement wave from the south street spawn line.
+priv fn spawn_heist_wave(mut s: State, wave: u32) {
+    let spawns = heist_reinforce_spawns()
+    let len = spawns.len()
+    let start = (wave.to_u64() * 2) % len
+    for slot in 0..HEIST_WAVE_SIZE.to_u64() {
+        let p = spawns[(start + slot) % len]
+        let id = s.bots.len().to_u32()
+        s.bots.push(make_heist_bot(
+            id,
+            heist_wave_kind(slot),
+            p,
+            HEIST_BOT_REINFORCE,
+            p,
+            p,
+            true,
+        ))
+    }
+}
+
+/// Schedules the two reinforcement waves once the alarm is live.
+priv fn update_heist_reinforcements(mut s: State, dt: f32) {
+    if !s.heist.alarm { return }
+    if s.heist.phase != HEIST_LOOTING && s.heist.phase != HEIST_ESCAPE { return }
+    if s.heist.wave >= HEIST_MAX_WAVES { return }
+    s.heist.wave_t = std.f32.max(s.heist.wave_t - dt, 0.0)
+    if s.heist.wave_t <= 0.0 {
+        spawn_heist_wave(mut s, s.heist.wave)
+        s.heist.wave += 1
+        s.heist.wave_t = HEIST_WAVE_INTERVAL
+    }
+}
+
+/// Wins the run once the player reaches the van with all bags full.
+priv fn update_heist_extraction(mut s: State) {
+    if s.heist.phase != HEIST_ESCAPE { return }
+    let e = heist_extraction_point()
+    let dx = s.player.pos.x - e.x
+    let dz = s.player.pos.z - e.z
+    let d = std.f32.hypot(dx, dz)
+    if d <= HEIST_EXTRACT_RADIUS && std.f32.abs(s.player.pos.y - e.y) <= 1.0 {
+        s.heist.phase = HEIST_WON
+        s.score = heist_time_score(s.heist.elapsed)
+        s.events |= EV_HEIST_END
+        s.player.vel = v3(0.0, 0.0, 0.0)
+        s.player.speed = 0.0
+        s.player.on_ground = true
+    }
+}
+
+pub fn step_heist(mut s: State, input: Input) {
+    let frame = input
+    frame.dt = clampf(input.dt, 0.0, 0.05)
+    s.events = 0
+    if s.heist.phase == HEIST_WON || s.heist.phase == HEIST_FAILED { return }
+    let dt = frame.dt
+    s.time += dt
+    s.heist.elapsed += dt
+    s.score = heist_time_score(s.heist.elapsed)
+    update_look(mut s, frame)
+    update_player(mut s, frame)
+    update_camera(mut s, frame)
+    update_weapon(mut s, frame)
+    update_effects(mut s, frame.dt)
+    s.player.hurt_t = std.f32.max(s.player.hurt_t - dt, 0.0)
+    s.player.stun_t = std.f32.max(s.player.stun_t - dt, 0.0)
+    s.player.invuln_t = std.f32.max(s.player.invuln_t - dt, 0.0)
+    update_bots(mut s, dt)
+    if s.heist.phase == HEIST_FAILED { return }
+    update_heist_loot(mut s, dt)
+    update_heist_reinforcements(mut s, dt)
+    update_heist_extraction(mut s)
+}

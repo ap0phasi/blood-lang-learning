@@ -1,0 +1,527 @@
+namespace shooter
+
+// Heist rules and loop tests (heist.blood, pve.blood heist branches, mode dispatch).
+
+priv fn hr_input() -> Input {
+    Input {
+        dt: 1.0 / 60.0,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn hr_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn hr_reinforce_count(s: State) -> u64 {
+    let count: u64 = 0
+    for b in s.bots {
+        if b.role == HEIST_BOT_REINFORCE { count += 1 }
+    }
+    count
+}
+
+priv fn hr_handle_ok(h: u64) -> bool {
+    let ok = std.hot.try_with_box(h) { s: State => {
+        let good = s.mode == MODE_HEIST
+            && s.bots.len() == heist_guard_count()
+            && s.targets.is_empty()
+            && s.kills == 0
+            && s.deaths == 0
+            && s.score == 0
+            && hr_near(s.player.pos.x, heist_start_point().x)
+            && hr_near(s.player.pos.y, heist_start_point().y)
+            && hr_near(s.player.pos.z, heist_start_point().z)
+        if good {
+            for i in 0..s.bots.len() {
+                let b = s.bots[i]
+                let route = heist_guard_patrol(i)
+                if b.id != i.to_u32()
+                    || b.kind != heist_guard_kind(i)
+                    || b.role != HEIST_BOT_GUARD
+                    || !hr_near(b.pos.x, route.0.x)
+                    || !hr_near(b.pos.y, route.0.y)
+                    || !hr_near(b.pos.z, route.0.z)
+                    || !hr_near(b.patrol_a.x, route.0.x)
+                    || !hr_near(b.patrol_a.y, route.0.y)
+                    || !hr_near(b.patrol_a.z, route.0.z)
+                    || !hr_near(b.patrol_b.x, route.1.x)
+                    || !hr_near(b.patrol_b.y, route.1.y)
+                    || !hr_near(b.patrol_b.z, route.1.z)
+                    || !b.patrol_to_b
+                    || b.alert {
+                    good = false
+                }
+            }
+        }
+        good
+    } }
+    ok ?? false
+}
+
+test "g_new_mode starts Heist with four guards and g_free releases" {
+    let h = g_new_mode(MODE_HEIST)
+    assert h != 0
+    assert hr_handle_ok(h)
+    g_free(h)
+    assert g_events(h) == 0
+}
+
+test "start_heist sets start state and time score formula" {
+    let s = new_state()
+    start_heist(mut s)
+    assert s.mode == MODE_HEIST
+    assert s.solids.len() == heist_solids().len()
+    assert s.ladders.len() == heist_ladders().len()
+    assert s.targets.is_empty()
+    assert s.tracers.is_empty()
+    assert s.sparks.is_empty()
+    assert s.kills == 0
+    assert s.deaths == 0
+    assert s.score == 0
+    assert s.events == 0
+    assert s.time == 0.0
+    assert s.heist.phase == HEIST_INFILTRATE
+    assert s.heist.elapsed == 0.0
+    assert s.heist.loot == 0.0
+    assert !s.heist.alarm
+    assert s.heist.wave_t == 0.0
+    assert s.heist.wave == 0
+    let start = heist_start_point()
+    assert hr_near(s.player.pos.x, start.x)
+    assert hr_near(s.player.pos.y, start.y)
+    assert hr_near(s.player.pos.z, start.z)
+    assert hr_near(s.player.body_yaw, heist_start_yaw())
+    assert s.player.hp == FIGHTER_HP
+    assert s.player.vel.x == 0.0 && s.player.vel.y == 0.0 && s.player.vel.z == 0.0
+    assert s.player.vel_y == 0.0
+    assert s.player.speed == 0.0
+    assert s.player.walk_phase == 0.0
+    assert s.player.on_ground
+    assert !s.player.crouched
+    assert s.player.crouch_t == 0.0
+    assert !s.player.crouch_was
+    assert !s.player.jump_spent
+    assert s.player.stun_t == 0.0
+    assert s.player.hurt_t == 0.0
+    assert s.player.dead_t == 0.0
+    assert s.player.invuln_t == 0.0
+    assert s.climb.mode == CLIMB_NONE
+    assert hr_near(s.cam.yaw, heist_start_yaw())
+    assert s.cam.pitch == 0.0
+    assert s.cam.aim_t == 0.0
+    assert s.cam.recoil_pitch == 0.0
+    assert s.cam.recoil_yaw == 0.0
+    assert s.cam.side == 1.0
+    assert s.cam.side_t == 1.0
+    assert !s.cam.swap_was
+    assert hr_near(s.cam.fov, 1.05)
+    assert s.weapon.kind == RIFLE
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+    assert s.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag
+    assert s.weapon.cooldown == 0.0
+    assert s.weapon.reload_left == 0.0
+    assert s.weapon.switch_left == 0.0
+    assert s.weapon.bloom == 0.0
+    assert s.weapon.spread == 0.0
+    assert s.weapon.streak == 0
+    assert s.weapon.rest == 0.0
+    assert s.weapon.flash_t == 0.0
+    assert s.weapon.hit_t == 0.0
+    assert s.weapon.kill_t == 0.0
+    assert !s.weapon.trigger_was
+    assert !s.weapon.queued
+    assert s.weapon.hit_zone == ZONE_BODY
+    assert s.bots.len() == 4
+    for i in 0..s.bots.len() {
+        let b = s.bots[i]
+        let route = heist_guard_patrol(i)
+        assert b.id == i.to_u32()
+        assert b.kind == heist_guard_kind(i)
+        assert b.role == HEIST_BOT_GUARD
+        assert hr_near(b.pos.x, route.0.x)
+        assert hr_near(b.pos.y, route.0.y)
+        assert hr_near(b.pos.z, route.0.z)
+        assert hr_near(b.patrol_a.x, route.0.x)
+        assert hr_near(b.patrol_a.z, route.0.z)
+        assert hr_near(b.patrol_b.x, route.1.x)
+        assert hr_near(b.patrol_b.z, route.1.z)
+        assert b.patrol_to_b
+        assert !b.alert
+        assert b.alive
+        assert b.hp == FIGHTER_HP
+    }
+    assert heist_time_score(0.0) == 50_000
+    assert heist_time_score(10.0) == 45_000
+    assert heist_time_score(100.0) == 0
+    assert heist_time_score(250.0) == 0
+    assert heist_time_score(-5.0) == 50_000
+}
+
+test "vault loot starts the alarm, fills three bags and schedules two waves" {
+    let s = new_state()
+    start_heist(mut s)
+    s.player.pos = heist_vault_point()
+    s.player.invuln_t = 1000.0
+    let input = hr_input()
+    let spawns = heist_reinforce_spawns()
+
+    step_heist(mut s, input)
+    assert s.heist.alarm
+    assert s.heist.phase == HEIST_LOOTING
+    assert (s.events & EV_HEIST_ALARM) != 0
+    assert s.heist.wave_t > 0.0 && s.heist.wave_t <= HEIST_REINFORCE_DELAY
+    assert s.heist.loot > 0.0 && s.heist.loot < 1.0
+    assert s.heist.wave == 0
+    let score_early = s.score
+    assert score_early < HEIST_SCORE_BASE
+
+    let escape_elapsed: f32 = 0.0
+    let wave1_elapsed: f32 = 0.0
+    let wave2_elapsed: f32 = 0.0
+    for _ in 1..1210 {
+        let prev_wave = s.heist.wave
+        let prev_count = s.bots.len()
+        step_heist(mut s, input)
+        if s.heist.wave > prev_wave {
+            let wave_index = s.heist.wave - 1
+            let start = (wave_index.to_u64() * 2) % spawns.len()
+            for slot in 0..HEIST_WAVE_SIZE.to_u64() {
+                let idx = prev_count + slot
+                let b = s.bots[idx]
+                let p = spawns[(start + slot) % spawns.len()]
+                assert b.id == idx.to_u32()
+                assert b.role == HEIST_BOT_REINFORCE
+                assert b.kind == heist_wave_kind(slot)
+                assert b.alert
+                assert b.patrol_to_b
+                assert hr_near(b.pos.x, p.x) && hr_near(b.pos.y, p.y) && hr_near(b.pos.z, p.z)
+                assert hr_near(b.patrol_a.x, p.x) && hr_near(b.patrol_a.z, p.z)
+                assert hr_near(b.patrol_b.x, p.x) && hr_near(b.patrol_b.z, p.z)
+            }
+            if s.heist.wave == 1 { wave1_elapsed = s.heist.elapsed }
+            if s.heist.wave == 2 { wave2_elapsed = s.heist.elapsed }
+        }
+        if s.heist.phase == HEIST_ESCAPE && escape_elapsed == 0.0 {
+            escape_elapsed = s.heist.elapsed
+        }
+    }
+    assert s.heist.phase == HEIST_ESCAPE
+    assert hr_near(s.heist.loot, 3.0)
+    assert s.heist.elapsed >= 20.0
+    assert escape_elapsed >= 2.4 - 0.001 && escape_elapsed <= 2.6
+    assert wave1_elapsed > 1.4 && wave1_elapsed < 1.7
+    assert wave2_elapsed > 7.4 && wave2_elapsed < 7.7
+    assert s.heist.wave == 2
+    assert hr_reinforce_count(s) == 8
+    assert s.bots.len() == 4 + 8
+    assert s.score == heist_time_score(s.heist.elapsed)
+    assert s.score < score_early
+}
+
+test "vault loot needs the second floor and pauses outside the radius" {
+    let input = hr_input()
+    let below = new_state()
+    start_heist(mut below)
+    let vault = heist_vault_point()
+    below.player.pos = v3(vault.x, 0.0, vault.z)
+    below.player.invuln_t = 1000.0
+    for _ in 0..120 { step_heist(mut below, input) }
+    assert below.heist.phase == HEIST_INFILTRATE
+    assert !below.heist.alarm
+    assert below.heist.loot == 0.0
+    assert below.heist.wave == 0
+    assert (below.events & EV_HEIST_ALARM) == 0
+
+    let s = new_state()
+    start_heist(mut s)
+    s.player.pos = heist_vault_point()
+    s.player.invuln_t = 1000.0
+    for _ in 0..30 { step_heist(mut s, input) }
+    assert s.heist.phase == HEIST_LOOTING
+    assert s.heist.alarm
+    let loot_before = s.heist.loot
+    assert loot_before > 0.0
+    // Main upper hall, on the slab but beyond the 2.2 m vault radius.
+    s.player.pos = v3(-6.9, 3.2, -1.0)
+    let wave_before = s.heist.wave
+    let wave_t_before = s.heist.wave_t
+    for _ in 0..30 { step_heist(mut s, input) }
+    assert hr_near(s.heist.loot, loot_before)
+    assert s.heist.alarm
+    assert s.heist.phase == HEIST_LOOTING
+    assert s.heist.wave > wave_before || s.heist.wave_t < wave_t_before
+    // Returning to the vault resumes filling.
+    s.player.pos = heist_vault_point()
+    for _ in 0..30 { step_heist(mut s, input) }
+    assert s.heist.loot > loot_before
+}
+
+test "extraction only works after all bags are full and freezes the run" {
+    let input = hr_input()
+    let early = new_state()
+    start_heist(mut early)
+    early.player.pos = heist_extraction_point()
+    early.player.invuln_t = 1000.0
+    for _ in 0..30 { step_heist(mut early, input) }
+    assert early.heist.phase == HEIST_INFILTRATE
+    assert (early.events & EV_HEIST_END) == 0
+    early.heist.phase = HEIST_LOOTING
+    early.heist.loot = 1.5
+    step_heist(mut early, input)
+    assert early.heist.phase != HEIST_WON
+    assert (early.events & EV_HEIST_END) == 0
+
+    let s = new_state()
+    start_heist(mut s)
+    s.player.pos = heist_extraction_point()
+    s.player.invuln_t = 1000.0
+    s.heist.phase = HEIST_ESCAPE
+    s.heist.loot = 3.0
+    step_heist(mut s, input)
+    assert s.heist.phase == HEIST_WON
+    assert (s.events & EV_HEIST_END) != 0
+    assert (s.events & EV_HEIST_FAIL) == 0
+    let elapsed = s.heist.elapsed
+    let score = s.score
+    let time_now = s.time
+    let px = s.player.pos.x
+    let py = s.player.pos.y
+    let pz = s.player.pos.z
+    assert score == heist_time_score(elapsed)
+    for _ in 0..120 { step_heist(mut s, input) }
+    assert s.heist.phase == HEIST_WON
+    assert s.heist.elapsed == elapsed
+    assert s.time == time_now
+    assert s.score == score
+    assert s.events == 0
+    assert hr_near(s.player.pos.x, px) && hr_near(s.player.pos.y, py) && hr_near(s.player.pos.z, pz)
+    // Hits after winning are ignored.
+    s.player.invuln_t = 0.0
+    s.player.hp = FIGHTER_HP
+    hurt_player(mut s, ZONE_HEAD)
+    assert s.player.hp == FIGHTER_HP
+    assert s.heist.phase == HEIST_WON
+    assert (s.events & EV_HEIST_FAIL) == 0
+}
+
+test "heist death is permanent and dead bots never schedule a respawn" {
+    let s = new_state()
+    start_heist(mut s)
+    s.player.hp = 3
+    s.score = 50_000
+    let pos = s.player.pos
+    hurt_player(mut s, ZONE_BODY)
+    assert s.player.hp == 0
+    assert s.player.dead_t == 1.0
+    assert s.deaths == 1
+    assert s.score == 0
+    assert s.heist.phase == HEIST_FAILED
+    assert (s.events & EV_HEIST_END) != 0
+    assert (s.events & EV_HEIST_FAIL) != 0
+    assert s.player.stun_t == 0.0
+    assert s.climb.mode == CLIMB_NONE
+    let elapsed = s.heist.elapsed
+    let time_now = s.time
+    let ammo = s.weapon.ammo[RIFLE]
+    let input = hr_input()
+    input.move_z = 1.0
+    input.fire = true
+    for _ in 0..600 { step_heist(mut s, input) }
+    assert s.heist.phase == HEIST_FAILED
+    assert s.player.dead_t == 1.0
+    assert s.player.hp == 0
+    assert s.deaths == 1
+    assert s.score == 0
+    assert s.heist.elapsed == elapsed
+    assert s.time == time_now
+    assert s.weapon.ammo[RIFLE] == ammo
+    assert hr_near(s.player.pos.x, pos.x) && hr_near(s.player.pos.y, pos.y) && hr_near(s.player.pos.z, pos.z)
+
+    let b = new_state()
+    start_heist(mut b)
+    assert !b.bots[0].alert
+    hurt_bot(mut b, 0, ZONE_BODY)
+    assert b.bots[0].alert
+    assert b.bots[0].alive
+    assert b.score == 0
+    hurt_bot(mut b, 0, ZONE_HEAD)
+    assert !b.bots[0].alive
+    assert b.bots[0].hp == 0
+    assert b.bots[0].down_t == 0.6
+    assert b.bots[0].respawn_t == 0.0
+    assert b.kills == 1
+    assert b.score == 0
+    assert (b.events & EV_KILL) != 0
+    assert (b.events & EV_HIT) != 0
+    assert b.weapon.kill_t > 0.0
+}
+
+test "start_heist resets leftover PvE and range state" {
+    let r = new_state()
+    assert !r.targets.is_empty()
+    r.kills = 4
+    r.deaths = 2
+    r.score = 777
+    r.heist.phase = HEIST_LOOTING
+    r.heist.loot = 1.5
+    r.heist.alarm = true
+    r.heist.wave = 1
+    r.weapon.kind = PISTOL
+    start_heist(mut r)
+    assert r.mode == MODE_HEIST
+    assert r.targets.is_empty()
+    assert r.tracers.is_empty()
+    assert r.sparks.is_empty()
+    assert r.kills == 0
+    assert r.deaths == 0
+    assert r.score == 0
+    assert r.heist.phase == HEIST_INFILTRATE
+    assert r.heist.loot == 0.0
+    assert !r.heist.alarm
+    assert r.heist.wave == 0
+    assert r.weapon.kind == RIFLE
+    assert r.solids.len() == heist_solids().len()
+    assert r.ladders.len() == heist_ladders().len()
+    assert r.bots.len() == 4
+
+    let s = new_state()
+    start_pve(mut s)
+    s.kills = 7
+    s.deaths = 3
+    s.score = 999
+    s.events = EV_KILL | EV_HEIST_ALARM
+    s.time = 42.0
+    s.weapon.kind = SHOTGUN
+    s.weapon.ammo[RIFLE] = 0
+    s.weapon.ammo[PISTOL] = 0
+    s.weapon.ammo[SHOTGUN] = 0
+    s.weapon.cooldown = 0.5
+    s.weapon.reload_left = 0.4
+    s.weapon.switch_left = 0.3
+    s.weapon.bloom = 0.1
+    s.weapon.spread = 0.2
+    s.weapon.streak = 9
+    s.weapon.rest = 1.0
+    s.weapon.flash_t = 0.1
+    s.weapon.hit_t = 0.1
+    s.weapon.kill_t = 0.1
+    s.weapon.trigger_was = true
+    s.weapon.queued = true
+    s.weapon.hit_zone = ZONE_HEAD
+    s.heist.phase = HEIST_ESCAPE
+    s.heist.elapsed = 12.0
+    s.heist.loot = 2.5
+    s.heist.alarm = true
+    s.heist.wave_t = 3.0
+    s.heist.wave = 1
+    s.player.pos = v3(1.0, 2.0, 3.0)
+    s.player.vel = v3(1.0, 0.0, 1.0)
+    s.player.vel_y = 2.0
+    s.player.speed = 3.0
+    s.player.walk_phase = 1.0
+    s.player.hp = 1
+    s.player.body_yaw = 0.5
+    s.player.on_ground = false
+    s.player.crouched = true
+    s.player.crouch_t = 1.0
+    s.player.crouch_was = true
+    s.player.jump_spent = true
+    s.player.stun_t = 0.2
+    s.player.hurt_t = 0.2
+    s.player.dead_t = 0.5
+    s.player.invuln_t = 0.7
+    s.cam.yaw = 0.5
+    s.cam.pitch = 0.5
+    s.cam.aim_t = 0.5
+    s.cam.recoil_pitch = 0.5
+    s.cam.recoil_yaw = 0.5
+    s.cam.side = -1.0
+    s.cam.side_t = -1.0
+    s.cam.swap_was = true
+    s.cam.fov = 0.7
+    s.climb.mode = CLIMB_LADDER
+    s.tracers.push(Tracer { a: v3(0.0, 0.0, 0.0), b: v3(1.0, 1.0, 1.0), life: 0.1 })
+    s.sparks.push(Spark { pos: v3(0.0, 0.0, 0.0), vel: v3(0.0, 0.0, 0.0), life: 0.1, color: v3(1.0, 1.0, 1.0) })
+    start_heist(mut s)
+    assert s.mode == MODE_HEIST
+    assert s.solids.len() == heist_solids().len()
+    assert s.ladders.len() == heist_ladders().len()
+    assert s.targets.is_empty()
+    assert s.tracers.is_empty()
+    assert s.sparks.is_empty()
+    assert s.kills == 0
+    assert s.deaths == 0
+    assert s.score == 0
+    assert s.events == 0
+    assert s.time == 0.0
+    assert s.heist.phase == HEIST_INFILTRATE
+    assert s.heist.elapsed == 0.0
+    assert s.heist.loot == 0.0
+    assert !s.heist.alarm
+    assert s.heist.wave_t == 0.0
+    assert s.heist.wave == 0
+    let start = heist_start_point()
+    assert hr_near(s.player.pos.x, start.x)
+    assert hr_near(s.player.pos.y, start.y)
+    assert hr_near(s.player.pos.z, start.z)
+    assert s.player.hp == FIGHTER_HP
+    assert s.player.vel.x == 0.0 && s.player.vel.y == 0.0 && s.player.vel.z == 0.0
+    assert s.player.vel_y == 0.0
+    assert s.player.speed == 0.0
+    assert s.player.walk_phase == 0.0
+    assert s.player.on_ground
+    assert !s.player.crouched
+    assert s.player.crouch_t == 0.0
+    assert !s.player.crouch_was
+    assert !s.player.jump_spent
+    assert s.player.stun_t == 0.0
+    assert s.player.hurt_t == 0.0
+    assert s.player.dead_t == 0.0
+    assert s.player.invuln_t == 0.0
+    assert hr_near(s.player.body_yaw, heist_start_yaw())
+    assert s.climb.mode == CLIMB_NONE
+    assert hr_near(s.cam.yaw, heist_start_yaw())
+    assert s.cam.pitch == 0.0
+    assert s.cam.aim_t == 0.0
+    assert s.cam.recoil_pitch == 0.0
+    assert s.cam.recoil_yaw == 0.0
+    assert s.cam.side == 1.0
+    assert s.cam.side_t == 1.0
+    assert !s.cam.swap_was
+    assert hr_near(s.cam.fov, 1.05)
+    assert s.weapon.kind == RIFLE
+    assert s.weapon.ammo[RIFLE] == spec_of(RIFLE).mag
+    assert s.weapon.ammo[PISTOL] == spec_of(PISTOL).mag
+    assert s.weapon.ammo[SHOTGUN] == spec_of(SHOTGUN).mag
+    assert s.weapon.cooldown == 0.0
+    assert s.weapon.reload_left == 0.0
+    assert s.weapon.switch_left == 0.0
+    assert s.weapon.bloom == 0.0
+    assert s.weapon.spread == 0.0
+    assert s.weapon.streak == 0
+    assert s.weapon.rest == 0.0
+    assert s.weapon.flash_t == 0.0
+    assert s.weapon.hit_t == 0.0
+    assert s.weapon.kill_t == 0.0
+    assert !s.weapon.trigger_was
+    assert !s.weapon.queued
+    assert s.weapon.hit_zone == ZONE_BODY
+    assert s.bots.len() == 4
+    for i in 0..s.bots.len() {
+        assert s.bots[i].role == HEIST_BOT_GUARD
+        assert s.bots[i].kind == heist_guard_kind(i)
+    }
+}
