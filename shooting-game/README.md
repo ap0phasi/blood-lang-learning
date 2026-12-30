@@ -1,6 +1,6 @@
-# Shooting Range
+# money.blood
 
-An over-the-shoulder third-person shooter written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly.
+money.blood is an over-the-shoulder low-poly third-person shooter written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly.
 
 ## Play
 

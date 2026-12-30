@@ -3,52 +3,352 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shooter</title>
+<meta name="theme-color" content="#080607">
+<title>money.blood</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --bg: #080607;
+    --bg-soft: #0e0a0b;
+    --panel: #120c0d;
+    --line: rgba(255, 255, 255, 0.09);
+    --red: #ff2a2a;
+    --red-deep: #9e1018;
+    --ink: #f4eeee;
+    --muted: #a39595;
+    --display: "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 16px var(--display); }
   canvas { display: block; width: 100vw; height: 100vh; }
   .panel { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-           background: rgba(0, 0, 0, 0.55); text-align: center; cursor: pointer; user-select: none; }
+           text-align: center; cursor: pointer; user-select: none; }
   .panel[hidden] { display: none; }
-  h1 { margin: 0 0 16px; }
-  .modes { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin: 0 0 14px; }
-  .mode-btn { font: inherit; font-weight: 600; color: #fff; padding: 12px 24px; border-radius: 8px;
-              border: 1px solid rgba(255, 255, 255, 0.45); cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
-  .mode-btn:hover, .mode-btn:focus-visible { filter: brightness(1.15); outline: 2px solid #fff; outline-offset: 2px; }
-  #mode-range { background: #2563eb; }
-  #mode-pve { background: #b91c1c; }
-  #mode-heist { background: #b45309; }
-  .rules { max-width: 560px; margin: 0 0 14px; color: #ddd; }
-  table { border-collapse: collapse; text-align: left; }
-  td { padding: 2px 12px; }
-  #hint { margin: 14px 0 0; }
-  #error { cursor: auto; user-select: text; white-space: pre-wrap; padding: 24px; background: #300; }
+
+  /* ---- Start / pause overlay ---------------------------------------- */
+  #overlay {
+    align-items: center;
+    justify-content: flex-start;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: clamp(18px, 3.4vh, 36px) clamp(14px, 4vw, 42px);
+    text-align: left;
+    background-color: rgba(8, 6, 7, 0.88);
+    background-image:
+      repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px),
+      linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      radial-gradient(ellipse 62% 55% at 50% 42%, rgba(158, 16, 24, 0.34) 0%, rgba(158, 16, 24, 0.1) 42%, transparent 72%),
+      radial-gradient(ellipse 120% 100% at 50% 50%, transparent 38%, rgba(8, 6, 7, 0.72) 82%, rgba(8, 6, 7, 0.96) 100%);
+    background-size: auto, 52px 52px, 52px 52px, auto, auto;
+    background-position: center;
+    -webkit-backdrop-filter: blur(10px) saturate(0.85);
+    backdrop-filter: blur(10px) saturate(0.85);
+    scrollbar-width: thin;
+    scrollbar-color: var(--red-deep) transparent;
+  }
+  #overlay[hidden] { display: none; }
+  #overlay::before, #overlay::after {
+    content: "";
+    position: fixed;
+    left: 0; right: 0;
+    height: 3px;
+    z-index: 3;
+    pointer-events: none;
+    background: repeating-linear-gradient(-45deg, #a5121a 0 9px, #1b0607 9px 18px);
+    opacity: 0.85;
+  }
+  #overlay::before { top: 0; }
+  #overlay::after { bottom: 0; }
+
+  .menu {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+    gap: clamp(20px, 2.6vw, 32px);
+    width: 100%;
+    max-width: 1040px;
+    margin: auto;
+    padding: clamp(22px, 2.8vw, 34px);
+    background: linear-gradient(155deg, rgba(20, 13, 14, 0.95) 0%, rgba(11, 8, 9, 0.97) 55%, rgba(14, 9, 10, 0.96) 100%);
+    border: 1px solid var(--line);
+    border-top-color: rgba(255, 42, 42, 0.55);
+    border-radius: 4px;
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+  .menu::before, .menu::after {
+    content: "";
+    position: absolute;
+    width: 14px; height: 14px;
+    pointer-events: none;
+    border: 0 solid rgba(255, 42, 42, 0.8);
+  }
+  .menu::before { top: -1px; left: -1px; border-top-width: 2px; border-left-width: 2px; }
+  .menu::after { right: -1px; bottom: -1px; border-right-width: 2px; border-bottom-width: 2px; }
+
+  .col-main { display: flex; flex-direction: column; min-width: 0; }
+  .kicker {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    margin: 0;
+    font: 600 10.5px/1 var(--mono);
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .kicker::before { content: ""; width: 18px; height: 1px; background: var(--red); box-shadow: 0 0 8px rgba(255, 42, 42, 0.8); }
+  .kicker .k-blood { color: #ff5f5f; }
+  .kicker .k-sep { color: rgba(255, 255, 255, 0.28); letter-spacing: 0; }
+  .logo {
+    margin: 10px 0 0;
+    font: 800 clamp(38px, 9.5vw, 66px)/0.9 var(--display);
+    letter-spacing: -0.045em;
+    color: var(--ink);
+    text-shadow: 3px 3px 0 rgba(158, 16, 24, 0.55);
+    white-space: nowrap;
+  }
+  .logo .logo-blood { color: var(--red); text-shadow: 3px 3px 0 rgba(110, 8, 14, 0.85), 0 0 30px rgba(255, 42, 42, 0.24); }
+  .tagline { margin: 10px 0 0; font-size: 13.5px; line-height: 1.45; color: #d3c6c6; }
+  .tagline .dot { color: var(--red); padding: 0 4px; }
+  .state { display: flex; align-items: center; gap: 12px; margin: 14px 0 12px; }
+  .state::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(255, 42, 42, 0.42), rgba(255, 42, 42, 0)); }
+  #title {
+    margin: 0;
+    padding: 6px 10px;
+    font: 700 11px/1.2 var(--mono);
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: #ffe1e1;
+    background: rgba(255, 42, 42, 0.1);
+    border: 1px solid rgba(255, 42, 42, 0.36);
+    border-left: 3px solid var(--red);
+    border-radius: 2px;
+  }
+
+  .modes { display: grid; gap: 9px; margin: 0 0 13px; }
+  .mode-btn {
+    --accent: var(--red);
+    --accent-soft: rgba(255, 42, 42, 0.14);
+    position: relative;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) 18px;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    margin: 0;
+    padding: 12px 14px 12px 15px;
+    text-align: left;
+    font-family: var(--display);
+    color: var(--ink);
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 3px;
+    box-shadow: none;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+  }
+  #mode-range { --accent: #ff2a2a; --accent-soft: rgba(255, 42, 42, 0.15); }
+  #mode-pve { --accent: #c2172a; --accent-soft: rgba(194, 23, 42, 0.18); }
+  #mode-heist { --accent: #e2562b; --accent-soft: rgba(226, 86, 43, 0.16); }
+  .mode-btn:hover, .mode-btn:focus-visible {
+    background: linear-gradient(90deg, var(--accent-soft), rgba(255, 255, 255, 0.015) 75%);
+    border-color: rgba(255, 255, 255, 0.22);
+    border-left-color: var(--accent);
+    transform: translateX(4px);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  }
+  .mode-btn:focus { outline: none; }
+  .mode-btn:focus-visible { outline: 2px solid #ffb3b3; outline-offset: 2px; }
+  .mode-btn:active { transform: translateX(2px); }
+  .mode-index { font: 700 11px/1 var(--mono); letter-spacing: 0.08em; color: var(--accent); }
+  .mode-copy { display: block; min-width: 0; }
+  .mode-name { display: block; font-size: 15px; font-weight: 700; line-height: 1.2; letter-spacing: 0.005em; }
+  .mode-desc { display: block; margin-top: 3px; font-size: 11.5px; font-weight: 400; line-height: 1.35; color: var(--muted); }
+  .mode-arrow { font: 600 16px/1 var(--mono); color: var(--accent); opacity: 0.75; transition: transform 0.18s ease, opacity 0.18s ease; }
+  .mode-btn:hover .mode-arrow, .mode-btn:focus-visible .mode-arrow { transform: translateX(4px); opacity: 1; }
+
+  .prompt { display: flex; align-items: center; gap: 9px; margin: 0; font: 500 11px/1.45 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: #cdbdbd; }
+  .hint-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px rgba(255, 42, 42, 0.16), 0 0 10px rgba(255, 42, 42, 0.8); animation: hint-pulse 2s ease-in-out infinite; }
+  #hint { margin: 0; }
+  @keyframes hint-pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 3px rgba(255, 42, 42, 0.16), 0 0 10px rgba(255, 42, 42, 0.8); }
+    50% { opacity: 0.45; box-shadow: 0 0 0 5px rgba(255, 42, 42, 0.05), 0 0 4px rgba(255, 42, 42, 0.4); }
+  }
+
+  .dossier { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .block {
+    padding: 14px 15px 15px;
+    background: linear-gradient(180deg, #151011 0%, var(--panel) 100%);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+  }
+  .block-title {
+    display: flex; align-items: center; gap: 9px;
+    margin: 0 0 10px;
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: #e4d7d7;
+  }
+  .block-title::before { content: ""; width: 5px; height: 5px; background: var(--red); box-shadow: 0 0 8px rgba(255, 42, 42, 0.7); }
+  .block-title::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(255, 255, 255, 0.12), transparent); }
+
+  .briefing-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+  .briefing-list li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: baseline; font-size: 12px; line-height: 1.4; color: #d8cccc; }
+  .brief-tag { font: 700 9.5px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: #ff6a6a; }
+  .brief-tag.pve { color: #e0313f; }
+  .brief-tag.heist { color: #ef6a3f; }
+
+  .controls-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 18px; }
+  .ctl-heading { margin: 0 0 7px; font: 700 9px/1 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+  .ctl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+  .ctl-list li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; line-height: 1.35; color: #d9cece; }
+  .keys { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; font: 500 10px/1 var(--mono); color: #8d8080; }
+  .key-or { color: #7d7070; }
+  kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 20px; padding: 0 5px;
+    font: 600 9.5px/1 var(--mono); letter-spacing: 0.02em;
+    color: var(--ink);
+    background: linear-gradient(180deg, #231819, #150e0f);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom-color: rgba(0, 0, 0, 0.75);
+    border-radius: 3px;
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    white-space: nowrap;
+  }
+  .ctl-label { min-width: 0; }
+
+  /* ---- Error / fault panel ------------------------------------------ */
+  #error {
+    inset: auto;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: block;
+    max-width: min(660px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    padding: 20px 22px;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: auto;
+    user-select: text;
+    color: #ffd9d9;
+    font: 12.5px/1.6 var(--mono);
+    background: var(--panel);
+    border: 1px solid rgba(255, 42, 42, 0.5);
+    border-left: 3px solid var(--red);
+    border-radius: 3px;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.85);
+  }
+  #error[hidden] { display: none; }
+  #error::before {
+    content: "SYSTEM FAULT";
+    display: block;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(255, 42, 42, 0.25);
+    color: var(--red);
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.2em;
+  }
+
+  @media (max-width: 860px) {
+    .menu { grid-template-columns: minmax(0, 1fr); row-gap: 18px; }
+  }
+  @media (max-width: 520px) {
+    .controls-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .logo { font-size: clamp(34px, 11vw, 48px); }
+    .mode-btn { gap: 10px; grid-template-columns: 24px minmax(0, 1fr) 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .panel, .panel *, .panel *::before, .panel *::after { animation: none !important; transition: none !important; }
+    .mode-btn:hover, .mode-btn:focus-visible, .mode-btn:active { transform: none; }
+    .mode-btn:hover .mode-arrow, .mode-btn:focus-visible .mode-arrow { transform: none; }
+  }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="overlay" class="panel">
-  <h1 id="title">Choose Mode</h1>
-  <div class="modes">
-    <button id="mode-range" class="mode-btn" type="button">Shooting Range</button>
-    <button id="mode-pve" class="mode-btn" type="button">PvE Arena</button>
-    <button id="mode-heist" class="mode-btn" type="button">Heist</button>
+  <div class="menu">
+    <div class="col-main">
+      <p class="kicker"><span class="k-blood">BLOOD</span> <span class="k-sep">//</span> WEBASSEMBLY</p>
+      <h1 id="brand-title" class="logo">money<span class="logo-blood">.blood</span></h1>
+      <p class="tagline">Low-poly tactical shooter <span class="dot">&middot;</span> Three ways to get paid.</p>
+      <div class="state">
+        <h2 id="title">Choose Mode</h2>
+      </div>
+      <div class="modes">
+        <button id="mode-range" class="mode-btn" type="button">
+          <span class="mode-index" aria-hidden="true">01</span>
+          <span class="mode-copy">
+            <span class="mode-name">Shooting Range</span>
+            <span class="mode-desc">Warm up on moving boards and orbs. Run the ladder course.</span>
+          </span>
+          <span class="mode-arrow" aria-hidden="true">&rarr;</span>
+        </button>
+        <button id="mode-pve" class="mode-btn" type="button">
+          <span class="mode-index" aria-hidden="true">02</span>
+          <span class="mode-copy">
+            <span class="mode-name">PvE Arena</span>
+            <span class="mode-desc">Three weapon-coded bots. Head, body, limb damage. Respawns on.</span>
+          </span>
+          <span class="mode-arrow" aria-hidden="true">&rarr;</span>
+        </button>
+        <button id="mode-heist" class="mode-btn" type="button">
+          <span class="mode-index" aria-hidden="true">03</span>
+          <span class="mode-copy">
+            <span class="mode-name">Heist</span>
+            <span class="mode-desc">Three bags in the vault. Reach the van. No revives.</span>
+          </span>
+          <span class="mode-arrow" aria-hidden="true">&rarr;</span>
+        </button>
+      </div>
+      <p class="prompt"><span class="hint-dot" aria-hidden="true"></span><span id="hint">Choose a mode to play</span></p>
+    </div>
+    <aside class="dossier" aria-label="Briefing and controls">
+      <section class="block briefing" aria-labelledby="briefing-title">
+        <h2 id="briefing-title" class="block-title">Briefing</h2>
+        <ul class="briefing-list">
+          <li><span class="brief-tag range">Range</span><span>Warm up on moving boards and orbs. Run the ladder course.</span></li>
+          <li><span class="brief-tag pve">PvE</span><span>Three weapon-coded bots. Head, body, limb damage. Respawns on.</span></li>
+          <li><span class="brief-tag heist">Heist</span><span>Three bags in the vault. Reach the van. No revives.</span></li>
+        </ul>
+      </section>
+      <section class="block controls" aria-labelledby="controls-title">
+        <h2 id="controls-title" class="block-title">Controls</h2>
+        <div class="controls-grid">
+          <div class="ctl-group">
+            <h3 class="ctl-heading">Movement</h3>
+            <ul class="ctl-list">
+              <li><span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span class="ctl-label">Move</span></li>
+              <li><span class="keys"><kbd>Shift</kbd></span><span class="ctl-label">Sprint</span></li>
+              <li><span class="keys"><kbd>Space</kbd></span><span class="ctl-label">Jump / scramble / climb</span></li>
+              <li><span class="keys"><kbd>C</kbd></span><span class="ctl-label">Crouch</span></li>
+              <li><span class="keys"><kbd>V</kbd><span class="key-or">/</span><kbd>MMB</kbd></span><span class="ctl-label">Swap shoulder</span></li>
+            </ul>
+          </div>
+          <div class="ctl-group">
+            <h3 class="ctl-heading">Weapons &amp; Aim</h3>
+            <ul class="ctl-list">
+              <li><span class="keys"><kbd>RMB</kbd><span class="key-or">/</span><kbd>Q</kbd></span><span class="ctl-label">Aim</span></li>
+              <li><span class="keys"><kbd>LMB</kbd></span><span class="ctl-label">Fire</span></li>
+              <li><span class="keys"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span><span class="ctl-label">Weapons</span></li>
+              <li><span class="keys"><kbd>Wheel</kbd></span><span class="ctl-label">Cycle weapon</span></li>
+              <li><span class="keys"><kbd>R</kbd></span><span class="ctl-label">Reload</span></li>
+              <li><span class="keys"><kbd>Esc</kbd></span><span class="ctl-label">Pause</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </aside>
   </div>
-  <p class="rules">PvE: head 1 shot, body 4, limb 6 &mdash; same for you. Heist: fill 3 bags in the vault, then reach the van. Reinforcements arrive when you start looting; no revives.</p>
-  <table>
-    <tr><td>WASD</td><td>Move</td></tr>
-    <tr><td>Shift</td><td>Sprint</td></tr>
-    <tr><td>Space</td><td>Jump</td></tr>
-    <tr><td>C</td><td>Crouch</td></tr>
-    <tr><td>V or middle mouse</td><td>Swap shoulder</td></tr>
-    <tr><td>Right mouse (or Q to toggle)</td><td>Aim</td></tr>
-    <tr><td>Left mouse</td><td>Fire</td></tr>
-    <tr><td>1 / 2 / 3</td><td>Rifle / pistol / shotgun</td></tr>
-    <tr><td>Mouse wheel</td><td>Cycle weapon</td></tr>
-    <tr><td>R</td><td>Reload</td></tr>
-    <tr><td>Esc</td><td>Pause</td></tr>
-  </table>
-  <p id="hint">Choose a mode to play</p>
 </div>
 <div id="error" class="panel" hidden></div>
 <script>
