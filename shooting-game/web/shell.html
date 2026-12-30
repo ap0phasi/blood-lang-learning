@@ -222,6 +222,218 @@
   }
   .ctl-label { min-width: 0; }
 
+  /* ---- Heist result / death screen ---------------------------------- */
+  #result {
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: clamp(18px, 3.4vh, 36px) clamp(14px, 4vw, 42px);
+    cursor: default;
+    background-color: rgba(8, 4, 5, 0.86);
+    background-image:
+      repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px),
+      linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      radial-gradient(ellipse 68% 58% at 50% 48%, rgba(196, 18, 28, 0.46) 0%, rgba(140, 12, 18, 0.22) 40%, transparent 72%),
+      radial-gradient(ellipse 120% 100% at 50% 50%, transparent 36%, rgba(8, 6, 7, 0.76) 82%, rgba(8, 6, 7, 0.97) 100%);
+    background-size: auto, 52px 52px, 52px 52px, auto, auto;
+    background-position: center;
+    -webkit-backdrop-filter: blur(10px) saturate(0.7);
+    backdrop-filter: blur(10px) saturate(0.7);
+    scrollbar-width: thin;
+    scrollbar-color: var(--red-deep) transparent;
+  }
+  #result[hidden] { display: none; }
+  #result::before, #result::after {
+    content: "";
+    position: fixed;
+    left: 0; right: 0;
+    height: 3px;
+    z-index: 3;
+    pointer-events: none;
+    background: repeating-linear-gradient(-45deg, #a5121a 0 9px, #1b0607 9px 18px);
+    opacity: 0.85;
+  }
+  #result::before { top: 0; }
+  #result::after { bottom: 0; }
+
+  .result-card {
+    position: relative;
+    width: 100%;
+    max-width: 700px;
+    margin: auto;
+    padding: clamp(26px, 4vw, 46px);
+    text-align: center;
+    cursor: default;
+    background: linear-gradient(155deg, rgba(21, 12, 13, 0.97) 0%, rgba(10, 6, 7, 0.98) 55%, rgba(15, 8, 9, 0.97) 100%);
+    border: 1px solid var(--line);
+    border-top-color: rgba(255, 42, 42, 0.7);
+    border-left: 3px solid var(--red);
+    border-radius: 4px;
+    box-shadow: 0 34px 100px rgba(0, 0, 0, 0.85), 0 0 64px rgba(158, 16, 24, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  }
+  .result-card::before, .result-card::after {
+    content: "";
+    position: absolute;
+    width: 14px; height: 14px;
+    pointer-events: none;
+    border: 0 solid rgba(255, 42, 42, 0.8);
+  }
+  .result-card::before { top: -1px; right: -1px; border-top-width: 2px; border-right-width: 2px; }
+  .result-card::after { bottom: -1px; right: -1px; border-bottom-width: 2px; border-right-width: 2px; }
+
+  .result-kicker {
+    margin: 0;
+    font: 700 10.5px/1.2 var(--mono);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #ff5f5f;
+  }
+  .result-title {
+    margin: 12px 0 0;
+    font: 800 clamp(48px, 7.5vw, 92px)/0.9 var(--display);
+    letter-spacing: -0.035em;
+    text-transform: uppercase;
+    color: var(--ink);
+    text-shadow: 4px 4px 0 rgba(158, 16, 24, 0.7);
+  }
+  #result[data-state="dead"] .result-title {
+    color: var(--red);
+    text-shadow: 4px 4px 0 #6e080e, 0 0 40px rgba(255, 42, 42, 0.28);
+  }
+  #result[data-state="won"] .result-title {
+    color: var(--ink);
+    text-shadow: 4px 4px 0 rgba(158, 16, 24, 0.7);
+  }
+  .result-rule {
+    width: 100%;
+    height: 3px;
+    margin: 18px auto;
+    background: repeating-linear-gradient(-45deg, #a5121a 0 9px, #1b0607 9px 18px);
+    opacity: 0.85;
+  }
+  .result-sub {
+    margin: 0 auto;
+    max-width: 46ch;
+    font-size: 14.5px;
+    line-height: 1.5;
+    color: #d3c6c6;
+  }
+  .result-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 22px 0;
+    padding: 16px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .result-stats > div { min-width: 0; padding: 0 10px; }
+  .result-stats > div + div { border-left: 1px solid rgba(255, 255, 255, 0.09); }
+  .result-stats dt {
+    margin: 0;
+    font: 700 9.5px/1 var(--mono);
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .result-stats dd {
+    margin: 6px 0 0;
+    font: 700 clamp(22px, 2.4vw, 30px)/1 var(--mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .result-actions {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 4px 0 0;
+    padding: 0;
+  }
+  .result-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-width: 160px;
+    margin: 0;
+    padding: 13px 22px;
+    font: 700 13px/1 var(--display);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-radius: 3px;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+  }
+  .result-btn.primary {
+    color: #fff7f6;
+    background: linear-gradient(180deg, #e0212b 0%, #d31822 55%, #a00f16 100%);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 26px rgba(120, 8, 14, 0.42), 0 0 22px rgba(255, 42, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+  .result-btn.primary:hover, .result-btn.primary:focus-visible {
+    background: linear-gradient(180deg, #f02c36 0%, #e0212b 55%, #b3121a 100%);
+    transform: translateY(-1px);
+    box-shadow: 0 14px 32px rgba(120, 8, 14, 0.48), 0 0 30px rgba(255, 42, 42, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+  .result-btn.primary:active { transform: translateY(0); }
+  .result-btn.ghost {
+    color: var(--ink);
+    background: linear-gradient(180deg, rgba(30, 18, 19, 0.72), rgba(14, 9, 10, 0.72));
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  .result-btn.ghost:hover, .result-btn.ghost:focus-visible {
+    border-color: rgba(255, 70, 70, 0.65);
+    color: #fff;
+    transform: translateY(-1px);
+    background: linear-gradient(180deg, rgba(46, 22, 24, 0.82), rgba(20, 11, 12, 0.82));
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42), 0 0 22px rgba(255, 42, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  }
+  .result-btn.ghost:active { transform: translateY(0); }
+  .result-btn:focus { outline: none; }
+  .result-btn:focus-visible { outline: 2px solid #ffb3b3; outline-offset: 3px; }
+  .btn-kicker {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.04em;
+    color: #ffb3b3;
+    background: rgba(255, 42, 42, 0.14);
+    border: 1px solid rgba(255, 42, 42, 0.38);
+    border-radius: 3px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .result-btn.primary .btn-kicker {
+    color: #ffe7e7;
+    background: rgba(0, 0, 0, 0.26);
+    border-color: rgba(255, 255, 255, 0.32);
+  }
+  .result-foot {
+    margin: 16px 0 0;
+    font: 600 9.5px/1 var(--mono);
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .result-foot span { color: var(--red); padding: 0 4px; }
+
+  @media (max-width: 480px) {
+    .result-stats > div { padding: 0 4px; }
+    .result-stats dd { font-size: 21px; }
+  }
+  @media (max-width: 359px) {
+    .result-stats { grid-template-columns: minmax(0, 1fr); }
+    .result-stats > div + div { border-left: 0; border-top: 1px solid rgba(255, 255, 255, 0.09); margin-top: 10px; padding-top: 10px; }
+  }
+
   /* ---- Error / fault panel ------------------------------------------ */
   #error {
     inset: auto;
@@ -270,6 +482,7 @@
     .panel, .panel *, .panel *::before, .panel *::after { animation: none !important; transition: none !important; }
     .mode-btn:hover, .mode-btn:focus-visible, .mode-btn:active { transform: none; }
     .mode-btn:hover .mode-arrow, .mode-btn:focus-visible .mode-arrow { transform: none; }
+    .result-btn:hover, .result-btn:focus-visible, .result-btn:active { transform: none; }
   }
 </style>
 </head>
@@ -350,6 +563,24 @@
     </aside>
   </div>
 </div>
+<div id="result" class="panel result-panel" hidden>
+  <div class="result-card" role="dialog" aria-modal="true" aria-labelledby="result-title" aria-describedby="result-sub">
+    <p class="result-kicker" id="result-kicker">HEIST FAILED // AFTER ACTION</p>
+    <h1 class="result-title" id="result-title">YOU DIED</h1>
+    <div class="result-rule" aria-hidden="true"></div>
+    <p class="result-sub" id="result-sub">The job went loud and you didn't make it out.</p>
+    <dl class="result-stats">
+      <div><dt>Time</dt><dd id="result-time">0:00</dd></div>
+      <div><dt>Bags</dt><dd id="result-bags">0 / 3</dd></div>
+      <div><dt>Score</dt><dd id="result-score">0</dd></div>
+    </dl>
+    <div class="result-actions">
+      <button id="result-replay" class="result-btn primary" type="button"><span class="btn-kicker">R</span>Replay</button>
+      <button id="result-home" class="result-btn ghost" type="button"><span class="btn-kicker">H</span>Home</button>
+    </div>
+    <p class="result-foot">R replay <span>·</span> H home</p>
+  </div>
+</div>
 <div id="error" class="panel" hidden></div>
 <script>
 "use strict";
@@ -359,11 +590,21 @@ const MAX_VERTS = 65536, VERT_FLOATS = 8;
 const FIRE = 1, AIM = 2, SPRINT = 4, JUMP = 8, RELOAD = 16;
 const CROUCH = 32, SWAP = 64, SLOT1 = 128, SLOT2 = 256, SLOT3 = 512;
 const EV_HEIST_END = 1 << 11, EV_HEIST_FAIL = 1 << 12;
+const HEIST_BAGS = 3;
 
 const canvas = document.getElementById("view");
 const overlay = document.getElementById("overlay");
 const titleEl = document.getElementById("title");
 const hintEl = document.getElementById("hint");
+const resultEl = document.getElementById("result");
+const resultKickerEl = document.getElementById("result-kicker");
+const resultTitleEl = document.getElementById("result-title");
+const resultSubEl = document.getElementById("result-sub");
+const resultTimeEl = document.getElementById("result-time");
+const resultBagsEl = document.getElementById("result-bags");
+const resultScoreEl = document.getElementById("result-score");
+const resultReplayEl = document.getElementById("result-replay");
+const resultHomeEl = document.getElementById("result-home");
 const query = new URLSearchParams(location.search);
 const demo = query.has("demo");
 const MODE_NAMES = ["Shooting Range", "PvE Arena", "Heist"];
@@ -437,6 +678,62 @@ function updateOverlayText() {
   hintEl.textContent = game ? "Click anywhere to resume" : "Choose a mode to play";
 }
 
+function formatResultTime(sec) {
+  const total = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return minutes + ":" + String(seconds).padStart(2, "0");
+}
+
+function formatResultScore(score) {
+  const n = Number.isFinite(score) ? Math.round(score) : 0;
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function showResult(state) {
+  const failed = !!(state && state.failed);
+  const elapsed = state && Number.isFinite(state.elapsed) ? state.elapsed : 0;
+  const loot = state && Number.isFinite(state.loot) ? state.loot : 0;
+  const score = state && Number.isFinite(state.score) ? state.score : 0;
+  resultEl.dataset.state = failed ? "dead" : "won";
+  if (failed) {
+    resultKickerEl.textContent = "HEIST FAILED // AFTER ACTION";
+    resultTitleEl.textContent = "YOU DIED";
+    resultSubEl.textContent = "The job went loud and you didn't make it out.";
+  } else {
+    resultKickerEl.textContent = "JOB DONE // AFTER ACTION";
+    resultTitleEl.textContent = "HEIST COMPLETE";
+    resultSubEl.textContent = "Three bags. One van. Clean getaway.";
+  }
+  resultTimeEl.textContent = formatResultTime(elapsed);
+  const bags = Math.floor(Math.min(Math.max(loot, 0), HEIST_BAGS) + 0.0001);
+  resultBagsEl.textContent = bags + " / " + HEIST_BAGS;
+  resultScoreEl.textContent = formatResultScore(score);
+  resultEl.hidden = false;
+  overlay.hidden = true;
+  resultReplayEl.focus({ preventScroll: true });
+}
+
+function hideResult() { resultEl.hidden = true; }
+
+function replayMode() {
+  if (dead || !e) return;
+  if (game) selectMode(currentMode);
+}
+
+function goHome() {
+  if (dead || !e) return;
+  if (game) { e.g_free(game); game = 0; }
+  heistEnded = false;
+  heistFailed = false;
+  currentMode = 0;
+  release();
+  hideResult();
+  overlay.hidden = false;
+  updateOverlayText();
+  if (locked()) document.exitPointerLock();
+}
+
 function selectMode(mode) {
   if (dead || !e) return;
   if (game) e.g_free(game);
@@ -455,6 +752,7 @@ function selectMode(mode) {
   release();
   if (audio) audio.resume();
   updateOverlayText();
+  hideResult();
   lock();
 }
 
@@ -468,14 +766,27 @@ overlay.addEventListener("click", ev => {
 document.getElementById("mode-range").addEventListener("click", () => selectMode(0));
 document.getElementById("mode-pve").addEventListener("click", () => selectMode(1));
 document.getElementById("mode-heist").addEventListener("click", () => selectMode(2));
+resultReplayEl.addEventListener("click", () => replayMode());
+resultHomeEl.addEventListener("click", () => goHome());
 document.addEventListener("pointerlockchange", () => {
   release();
-  if (!demo) overlay.hidden = locked();
+  if (!demo) overlay.hidden = locked() || !resultEl.hidden;
   if (!locked()) updateOverlayText();
 });
 window.addEventListener("blur", release);
 document.addEventListener("contextmenu", e => e.preventDefault());
 document.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
+document.addEventListener("keydown", ev => {
+  if (resultEl.hidden || dead) return;
+  if (ev.repeat) return;
+  if (ev.code === "KeyR") {
+    ev.preventDefault();
+    replayMode();
+  } else if (ev.code === "KeyH") {
+    ev.preventDefault();
+    goHome();
+  }
+});
 document.addEventListener("keydown", e => {
   if (!locked()) return;
   e.preventDefault();
@@ -598,13 +909,14 @@ async function start() {
   const hudAt = alloc(MAX_VERTS * VERT_FLOATS);
   const uniformsAt = alloc(128);
   const inputAt = alloc(8);
+  const resultAt = alloc(4);
   const shaderAt = alloc(SHADER_BYTES / 4);
 
   // Typed views must be rebuilt whenever Wasm memory grows and detaches the
   // old ArrayBuffer.
   let cachedBuffer = null;
   let staticView = null, opaqueView = null, fxView = null, hudView = null;
-  let uniformsView = null, inputView = null, shaderView = null;
+  let uniformsView = null, inputView = null, resultView = null, shaderView = null;
   function refreshViews() {
     const buf = e.memory.buffer;
     if (buf !== cachedBuffer) {
@@ -615,6 +927,7 @@ async function start() {
       hudView = new Float32Array(buf, hudAt, MAX_VERTS * VERT_FLOATS);
       uniformsView = new Float32Array(buf, uniformsAt, 128);
       inputView = new Float32Array(buf, inputAt, 8);
+      resultView = new Float32Array(buf, resultAt, 4);
       shaderView = new Uint8Array(buf, shaderAt, SHADER_BYTES);
     }
   }
@@ -1064,9 +1377,17 @@ async function start() {
         heistEnded = true;
         heistFailed = (events & EV_HEIST_FAIL) !== 0;
         release();
-        updateOverlayText();
+        const n = e.g_result(game, resultAt, 4) >>> 0;
+        refreshViews();
+        let stats = { failed: heistFailed, phase: 0, elapsed: 0, loot: 0, score: 0 };
+        if (n === 4) {
+          stats.phase = resultView[0];
+          stats.elapsed = resultView[1];
+          stats.loot = resultView[2];
+          stats.score = resultView[3];
+        }
+        showResult(stats);
         if (!demo) {
-          overlay.hidden = false;
           if (locked()) document.exitPointerLock();
         }
       }

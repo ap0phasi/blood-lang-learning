@@ -153,6 +153,19 @@ pub fn g_uniforms(h: u64, aspect: f32, mut out: [f32]) -> u32 {
     count
 }
 
+/// Heist result snapshot: [phase, elapsed, loot, score]; returns 4 or 0.
+@export("g_result")
+pub fn g_result(h: u64, mut out: [f32]) -> u32 {
+    if out.len() < 4 { return 0 }
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    out[0] = s.heist.phase.to_f32()
+    out[1] = s.heist.elapsed
+    out[2] = s.heist.loot
+    out[3] = s.score.to_f32()
+    let _ = std.hot.try_box_put(h, move s)
+    4
+}
+
 /// Copies the UTF-8 shader source for `id` into `out`; returns its byte count.
 @export("g_shader")
 pub fn g_shader(id: u32, mut out: [u8]) -> u32 {

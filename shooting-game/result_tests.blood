@@ -1,0 +1,69 @@
+namespace shooter
+
+// g_result export tests (api.blood): Heist result snapshot.
+
+priv fn rt_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn rt_arm(h: u64, phase: u32, elapsed: f32, loot: f32, score: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return false }
+    s.heist.phase = phase
+    s.heist.elapsed = elapsed
+    s.heist.loot = loot
+    s.score = score
+    let _ = std.hot.try_box_put(h, move s)
+    true
+}
+
+test "g_result reports a failed heist snapshot" {
+    let h = g_new_mode(MODE_HEIST)
+    assert h != 0
+    assert rt_arm(h, HEIST_FAILED, 42.75, 2.0, 28650)
+
+    let out = Vec.filled<f32>(4, 0.0)
+    assert g_result(h, mut out) == 4
+    assert out[0] == HEIST_FAILED.to_f32()
+    assert rt_near(out[1], 42.75)
+    assert rt_near(out[2], 2.0)
+    assert rt_near(out[3], 28650.0)
+
+    // A too-small output buffer is refused and left untouched.
+    let small = Vec.filled<f32>(3, -1.0)
+    assert g_result(h, mut small) == 0
+    assert small[0] == -1.0 && small[1] == -1.0 && small[2] == -1.0
+
+    // Bad handles answer 0 and leave the output untouched.
+    let bad = Vec.filled<f32>(4, -1.0)
+    assert g_result(0, mut bad) == 0
+    assert g_result(12345, mut bad) == 0
+    assert bad[3] == -1.0
+    g_free(h)
+}
+
+test "g_result reports a won heist snapshot" {
+    let h = g_new_mode(MODE_HEIST)
+    assert h != 0
+    assert rt_arm(h, HEIST_WON, 18.5, 3.0, 40750)
+
+    let out = Vec.filled<f32>(4, 0.0)
+    assert g_result(h, mut out) == 4
+    assert out[0] == HEIST_WON.to_f32()
+    assert rt_near(out[1], 18.5)
+    assert rt_near(out[2], 3.0)
+    assert rt_near(out[3], 40750.0)
+    g_free(h)
+}
+
+test "g_result accepts an oversized output buffer" {
+    let h = g_new_mode(MODE_HEIST)
+    assert h != 0
+    assert rt_arm(h, HEIST_INFILTRATE, 0.5, 0.25, 49750)
+
+    let out = Vec.filled<f32>(8, -1.0)
+    assert g_result(h, mut out) == 4
+    assert out[0] == HEIST_INFILTRATE.to_f32()
+    assert rt_near(out[1], 0.5)
+    assert rt_near(out[2], 0.25)
+    assert rt_near(out[3], 49750.0)
+    assert out[4] == -1.0
+    g_free(h)
+}
