@@ -65,13 +65,13 @@ test "heist guards patrol their routes without seeing a distant player" {
         if (s.events & EV_BOT_SHOT) != 0 { shot = true }
     }
     assert !shot
-    assert s.bots.len() == 8
+    assert s.bots.len() == 11
     for i in 0..s.bots.len() {
         let b = s.bots[i]
         let route = heist_guard_patrol(i)
         assert b.alive
         assert !b.alert
-        assert b.pos.y == 0.0
+        assert b.pos.y == route.0.y
         assert b.ammo == spec_of(b.kind).mag
         let lo_x = std.f32.min(route.0.x, route.1.x) - 0.5
         let hi_x = std.f32.max(route.0.x, route.1.x) + 0.5
@@ -83,6 +83,69 @@ test "heist guards patrol their routes without seeing a distant player" {
     // Guard 0 walked from patrol_a toward patrol_b.
     assert s.bots[0].pos.x > start_x + 1.5
     assert s.bots[0].patrol_to_b
+}
+
+test "second-floor guards patrol at y 3.2 inside the upper interior" {
+    let s = new_state()
+    start_heist(mut s)
+    s.player.invuln_t = 1000.0
+    let input = hai_input()
+    let start8 = s.bots[8].pos
+    let start9 = s.bots[9].pos
+    let start10 = s.bots[10].pos
+    for _ in 0..180 {
+        step_heist(mut s, input)
+        for i in 0..8 {
+            assert s.bots[i].pos.y == 0.0
+        }
+        for i in 8..11 {
+            let b = s.bots[i]
+            assert hai_near(b.pos.y, 3.2)
+            assert b.pos.x >= -10.25 && b.pos.x <= 10.25
+            assert b.pos.z >= -7.25 && b.pos.z <= 7.25
+        }
+    }
+    let moved = length(sub(s.bots[8].pos, start8)) > 0.5
+        || length(sub(s.bots[9].pos, start9)) > 0.5
+        || length(sub(s.bots[10].pos, start10)) > 0.5
+    assert moved
+    assert hai_near(s.bots[8].pos.y, 3.2)
+    assert hai_near(s.bots[9].pos.y, 3.2)
+    assert hai_near(s.bots[10].pos.y, 3.2)
+}
+
+test "an upper-floor guard detects and fires at a player on the same floor" {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    let guard_pos = v3(-4.0, 3.2, -0.6)
+    s.bots.push(make_heist_bot(
+        0,
+        RIFLE,
+        guard_pos,
+        HEIST_BOT_GUARD,
+        guard_pos,
+        guard_pos,
+        false,
+    ))
+    s.player.pos = v3(4.0, 3.2, -0.6)
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.invuln_t = 1000.0
+    let input = hai_input()
+    let mag = spec_of(RIFLE).mag
+    let fired = false
+    let spent = false
+    for _ in 0..300 {
+        step_heist(mut s, input)
+        if (s.events & EV_BOT_SHOT) != 0 { fired = true }
+        if s.bots[0].ammo < mag { spent = true }
+        assert hai_near(s.bots[0].pos.y, 3.2)
+    }
+    assert s.bots[0].alert
+    assert fired || spent
+    assert hai_near(s.player.pos.y, 3.2)
 }
 
 test "heist guard detection radius shrinks for a crouched player" {
@@ -117,7 +180,7 @@ test "heist alarm alerts every guard and they start chasing" {
         before.push(b.pos)
     }
     step_heist(mut s, hai_input())
-    assert s.bots.len() == 8
+    assert s.bots.len() == 11
     let moved = false
     for i in 0..s.bots.len() {
         assert s.bots[i].alert
@@ -161,6 +224,68 @@ test "an alerted heist guard fires and can hurt the player" {
     }
 }
 
+test "heist guards fire across the map from a far corner" {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    s.solids.clear()
+    let player_pos = v3(29.0, 0.0, 29.0)
+    let guard_pos = v3(-27.5, 0.0, -27.5)
+    s.player.pos = player_pos
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.invuln_t = 1000.0
+    s.bots.push(make_heist_bot(
+        0,
+        RIFLE,
+        guard_pos,
+        HEIST_BOT_GUARD,
+        guard_pos,
+        guard_pos,
+        true,
+    ))
+    let dist = length(sub(player_pos, guard_pos))
+    // Corner-to-corner across the 60 x 60 site is ~79.9 m (> PvE's 18 m).
+    assert dist > 79.0
+    let mag = spec_of(RIFLE).mag
+    let input = hai_input()
+    let fired = false
+    let spent = false
+    for _ in 0..240 {
+        step_heist(mut s, input)
+        if (s.events & EV_BOT_SHOT) != 0 { fired = true }
+        if s.bots[0].ammo < mag { spent = true }
+    }
+    assert fired
+    assert spent
+    assert s.bots[0].alert
+    assert s.bots[0].pos.y == 0.0
+}
+
+test "PvE rifle bots keep their short fire range" {
+    let s = new_state()
+    start_pve(mut s)
+    s.bots.clear()
+    s.targets.clear()
+    s.solids.clear()
+    s.player.pos = v3(29.0, 0.0, 29.0)
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.invuln_t = 1000.0
+    let bot_pos = v3(-27.5, 0.0, -27.5)
+    s.bots.push(make_bot(0, RIFLE, bot_pos, 0))
+    let input = hai_input()
+    let fired = false
+    for _ in 0..240 {
+        step_pve(mut s, input)
+        if (s.events & EV_BOT_SHOT) != 0 { fired = true }
+    }
+    assert !fired
+    assert s.bots[0].ammo == spec_of(RIFLE).mag
+}
+
 test "dead heist guards and reinforcements never respawn" {
     let input = hai_input()
 
@@ -176,7 +301,7 @@ test "dead heist guards and reinforcements never respawn" {
     }
     assert s.heist.phase == HEIST_INFILTRATE
     assert s.heist.wave == 0
-    assert s.bots.len() == 8
+    assert s.bots.len() == 11
     assert !s.bots[0].alive
     assert s.bots[0].id == 0
     assert s.bots[0].role == HEIST_BOT_GUARD
@@ -184,6 +309,7 @@ test "dead heist guards and reinforcements never respawn" {
     assert s.bots[0].down_t == 0.0
     assert s.bots[1].alive && s.bots[2].alive && s.bots[3].alive
     assert s.bots[4].alive && s.bots[5].alive && s.bots[6].alive && s.bots[7].alive
+    assert s.bots[8].alive && s.bots[9].alive && s.bots[10].alive
 
     // One reinforcement wave; kill one reinforcement and run 5 s.
     let w = new_state()
@@ -194,25 +320,26 @@ test "dead heist guards and reinforcements never respawn" {
     w.heist.wave_t = 0.0
     step_heist(mut w, input)
     assert w.heist.wave == 1
-    assert w.bots.len() == 12
+    assert w.bots.len() == 15
     assert hai_reinforce_count(w) == 4
-    hurt_bot(mut w, 8, ZONE_HEAD)
-    assert !w.bots[8].alive
-    assert w.bots[8].respawn_t == 0.0
-    assert w.bots[8].role == HEIST_BOT_REINFORCE
+    hurt_bot(mut w, 11, ZONE_HEAD)
+    assert !w.bots[11].alive
+    assert w.bots[11].respawn_t == 0.0
+    assert w.bots[11].role == HEIST_BOT_REINFORCE
     for _ in 0..300 {
         step_heist(mut w, input)
     }
     assert w.heist.wave == 1
-    assert w.bots.len() == 12
+    assert w.bots.len() == 15
     assert hai_reinforce_count(w) == 4
-    assert !w.bots[8].alive
-    assert w.bots[8].respawn_t == 0.0
-    assert w.bots[8].down_t == 0.0
+    assert !w.bots[11].alive
+    assert w.bots[11].respawn_t == 0.0
+    assert w.bots[11].down_t == 0.0
 }
 
-test "heist reinforcement waves spawn alerted and chase from the south street" {
+test "heist reinforcement waves spawn alerted and chase from the four corners" {
     let input = hai_input()
+    let spawns = heist_reinforce_spawns()
 
     // Stand in the vault: the alarm starts, loot begins and wave 1 arrives.
     let s = new_state()
@@ -225,15 +352,15 @@ test "heist reinforcement waves spawn alerted and chase from the south street" {
     assert s.heist.alarm
     assert s.heist.phase == HEIST_LOOTING
     assert s.heist.wave == 1
-    assert s.bots.len() == 12
+    assert s.bots.len() == 15
     assert hai_reinforce_count(s) == 4
     let moved = false
-    for i in 8..12 {
+    for i in 11..15 {
         let b = s.bots[i]
         assert b.role == HEIST_BOT_REINFORCE
         assert b.alive
         assert b.alert
-        if b.pos.z < 28.0 - 0.05 { moved = true }
+        if length(sub(b.pos, spawns[i - 11])) > 0.05 { moved = true }
     }
     assert moved
     // Wave 2 arrives after the 6 s interval: eight reinforcements total.
@@ -246,7 +373,7 @@ test "heist reinforcement waves spawn alerted and chase from the south street" {
         }
     }
     assert wave2
-    assert s.bots.len() == 16
+    assert s.bots.len() == 19
     assert hai_reinforce_count(s) == 8
     for b in s.bots {
         assert b.alive

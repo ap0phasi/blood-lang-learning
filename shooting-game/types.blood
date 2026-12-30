@@ -46,7 +46,7 @@ pub const HEIST_ALERT_SPEED: f32 = 2.6
 pub const HEIST_BOT_PVE: u32 = 0
 pub const HEIST_BOT_GUARD: u32 = 1
 pub const HEIST_BOT_REINFORCE: u32 = 2
-pub const HEIST_GUARD_COUNT: u32 = 8
+pub const HEIST_GUARD_COUNT: u32 = 11
 
 pub const ZONE_HEAD: u32 = 0
 pub const ZONE_BODY: u32 = 1

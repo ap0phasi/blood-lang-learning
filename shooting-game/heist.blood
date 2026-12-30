@@ -121,7 +121,7 @@ priv fn update_heist_loot(mut s: State, dt: f32) {
     }
 }
 
-/// Spawns one reinforcement wave from the south street spawn line.
+/// Spawns one reinforcement wave from the four corner spawn points.
 priv fn spawn_heist_wave(mut s: State, wave: u32) {
     let spawns = heist_reinforce_spawns()
     let len = spawns.len()

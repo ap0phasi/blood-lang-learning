@@ -70,7 +70,7 @@ priv fn hr_handle_ok(h: u64) -> bool {
     ok ?? false
 }
 
-test "g_new_mode starts Heist with eight guards and g_free releases" {
+test "g_new_mode starts Heist with eleven guards and g_free releases" {
     let h = g_new_mode(MODE_HEIST)
     assert h != 0
     assert hr_handle_ok(h)

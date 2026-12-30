@@ -110,18 +110,29 @@ Extraction zone: **`(20.0, 0, 24.0)`**, horizontal radius `2.3`, on foot.
 | SE kitchen | 6 | Shotgun | `(2.4, 0, 1.1)` | `(8.0, 0, 1.1)` | South of the island |
 | NE dining | 7 | Rifle | `(3.4, 0, -7.0)` | `(3.4, 0, -1.2)` | Clear lane east of the cupboard |
 
-All eight guards (3 outside, 5 inside) patrol at walking pace and pause
+### Second-floor patrol routes (pre-alarm, 3 guards)
+
+| Guard | Index | Weapon | Point A | Point B | Notes |
+|---|---|---|---|---|---|
+| Vault | 8 | Rifle | `(-8.2, 3.2, -3.1)` | `(-8.2, 3.2, -4.5)` | Vault room, west of the low divider |
+| Upper hall | 9 | Pistol | `(-8.5, 3.2, -0.5)` | `(8.5, 3.2, -0.5)` | Main upper hall, clear of the console |
+| SW bedroom | 10 | Shotgun | `(-6.6, 3.2, 1.2)` | `(-6.6, 3.2, 6.8)` | Clear lane east of the bed |
+
+All eleven guards (3 outside, 5 ground-floor inside, 3 upper-floor inside) patrol at walking pace and pause
 briefly at each end. They alert on seeing the player (line of sight within
 `12 m`; `8 m` if crouched), when hurt, when the vault alarm starts, or when a
 player shot passes within `2.5 m` of them while they are still patrolling —
 even a clean miss alerts that guard immediately. Once alerted they chase,
-strafe and fire using the existing bot weapon rules.
+strafe and fire using Heist fire ranges — rifle `85 m`, pistol `65 m`, shotgun
+`50 m` — so they can engage across the `60 x 60 m` site and map corners are
+covered; PvE keeps its original shorter ranges.
 
-### Reinforcement spawn line (south street, `z = 28`)
+### Reinforcement spawn corners
 
-`(-14, 28)`, `(-8, 28)`, `(-2, 28)`, `(4, 28)`, `(10, 28)`, `(16, 28)`.
-Wave 1 uses the first four (sliding window), wave 2 the next four, so both
-waves have four bots (`2 rifle, 1 pistol, 1 shotgun`).
+`(-27.5, 0, -27.5)`, `(27.5, 0, -27.5)`, `(27.5, 0, 27.5)`, `(-27.5, 0, 27.5)`
+(clockwise from north-west). Each wave fills all four corners, one bot per
+corner; wave 2 is shifted by two corners (starting at the south-east corner),
+so both waves have four bots (`2 rifle, 1 pistol, 1 shotgun`).
 
 ## 3. Ground floor (2D, north at top)
 
@@ -289,8 +300,8 @@ ingress points** in total.
 3. **Take the money** — standing within the vault radius fills three bags over
    `2.4 s`. The first fill starts the alarm and schedules reinforcements.
 4. **Reinforcements** — wave 1 (4 bots) arrives `1.5 s` after the first loot
-   tick; wave 2 arrives `6.0 s` after wave 1. Both spawn from the south street
-   and are alerted. Only two waves; the pressure is on the clock.
+   tick; wave 2 arrives `6.0 s` after wave 1. Both spawn across the four map
+   corners and are alerted. Only two waves; the pressure is on the clock.
 5. **Escape** — with all three bags full, reach the extraction zone beside the
    van. Bags can be filled while taking fire; leaving the vault pauses the bag
    fill but keeps alarm, bots and waves running.
@@ -324,6 +335,6 @@ task starts.
 | D2 — Ground floor | Map designer | Exterior shell y `0..3` with 15 window openings, partitions, ground cover, 4 ground doors, 5 indoor patrol routes | Every room is reachable from the front and back doors via the 1 m grid clearance check; all five indoor patrol routes (hall, NW, SW, SE, NE) are clear for a 0.35 m body; all door gaps ≥ `1.2 m`; no cover blocks a hall or door lane; ground window openings match §1 and their sills are not climbable; all solids touch/nest without overlapping |
 | D3 — Second floor | Map designer | Slab, outer walls y `3.2..6.2` with 16 window openings, roof, partitions, vault, cover, ladder openings | Each ladder landing is supported at `y=3.2`, has standing room and a route to the vault point; all rooms reachable; no cover blocks any door; upper window openings match §1 (clear of ladder gaps and partitions); overlap check passes; roof blocks overhead space |
 | D4 — Rules and loop | Gameplay engineer | `Heist` state, loot, alarm, waves, extraction, score, no-revive death | Start/finish points match §1–§2; loot radius and bag time match §4–§5; wave counts and delays match §5; score formula matches §5 |
-| D5 — Patrol / reinforcement AI | Gameplay engineer | Patrol, vision alert, near-miss alert within `2.5 m`, alarm alert, no respawn, wave spawn line | All 8 patrol endpoints (3 outside + 5 indoor) match §2 and every route is clear on the plan; alert radii, near-miss radius and wave spawn line match §2; dead heist bots never respawn |
+| D5 — Patrol / reinforcement AI | Gameplay engineer | Patrol, vision alert, near-miss alert within `2.5 m`, alarm alert, no respawn, wave spawn corners | All 11 patrol endpoints (3 outside + 5 ground-floor indoor + 3 upper-floor indoor) match the patrol tables in §2 and §4 and every route is clear on the plan; alert radii, near-miss radius, wave spawn corners and Heist fire ranges (`85 / 65 / 50 m`, PvE unchanged) match §2; dead heist bots never respawn |
 | D6 — HUD / shell | UI engineer | Timer, bags, alarm, objective marker, end overlay, Heist mode button and `?mode=heist` | HUD states map one-to-one to the loop states in §5; Heist button/query starts mode `2`; end overlay reports win vs fail |
 | D7 — Regression and docs | Verifier | Heist tests, range/PvE regression, full suite, README, `play.html` rebuild | All tests pass; render stays under 30,000 vertices with all guards and both waves alive; headless browser shows all three mode buttons and the heist start frame |

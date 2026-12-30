@@ -288,10 +288,11 @@ test "heist house has two stories, clear vault and clear start/extract/spawns" {
     assert hm_standing_clear(solids, extraction, 0.35)
 
     let spawns = heist_reinforce_spawns()
-    assert spawns.len() == 6
+    assert spawns.len() == 4
     for p in spawns {
         assert hm_near(p.y, 0.0)
-        assert hm_near(p.z, 28.0)
+        assert hm_near(std.f32.abs(p.x), 27.5)
+        assert hm_near(std.f32.abs(p.z), 27.5)
         assert hm_standing_clear(solids, p, 0.35)
     }
 
@@ -368,22 +369,27 @@ test "heist windows expose 31 openings and state tracks solids" {
 
 test "heist patrol routes are clear for a 0.35 m body" {
     let solids = heist_solids()
-    assert heist_guard_count() == 8
+    assert heist_guard_count() == 11
     let steps: u64 = 64
     for i in 0..heist_guard_count() {
         let route = heist_guard_patrol(i)
         let a = route.0
         let b = route.1
+        let expected_y: f32 = if i < 8 { 0.0 } else { 3.2 }
+        assert hm_near(a.y, expected_y)
+        assert hm_near(b.y, expected_y)
         for k in 0..steps + 1 {
             let t = k.to_f32() / steps.to_f32()
             let p = lerp(a, b, t)
-            assert hm_near(p.y, 0.0)
+            assert hm_near(p.y, route.0.y)
+            assert hm_near(p.y, expected_y)
             assert hm_standing_clear(solids, p, 0.35)
         }
     }
 }
 
 test "heist ladders and helper functions return documented coordinates" {
+    let solids = heist_solids()
     let ladders = heist_ladders()
     assert ladders.len() == 3
     assert hm_near(ladders[0].base.x, -11.0) && hm_near(ladders[0].base.y, 0.0)
@@ -442,6 +448,15 @@ test "heist ladders and helper functions return documented coordinates" {
     let p7 = heist_guard_patrol(7)
     assert hm_near(p7.0.x, 3.4) && hm_near(p7.0.z, -7.0)
     assert hm_near(p7.1.x, 3.4) && hm_near(p7.1.z, -1.2)
+    let p8 = heist_guard_patrol(8)
+    assert hm_near(p8.0.x, -8.2) && hm_near(p8.0.y, 3.2) && hm_near(p8.0.z, -3.1)
+    assert hm_near(p8.1.x, -8.2) && hm_near(p8.1.y, 3.2) && hm_near(p8.1.z, -4.5)
+    let p9 = heist_guard_patrol(9)
+    assert hm_near(p9.0.x, -8.5) && hm_near(p9.0.y, 3.2) && hm_near(p9.0.z, -0.5)
+    assert hm_near(p9.1.x, 8.5) && hm_near(p9.1.y, 3.2) && hm_near(p9.1.z, -0.5)
+    let p10 = heist_guard_patrol(10)
+    assert hm_near(p10.0.x, -6.6) && hm_near(p10.0.y, 3.2) && hm_near(p10.0.z, 1.2)
+    assert hm_near(p10.1.x, -6.6) && hm_near(p10.1.y, 3.2) && hm_near(p10.1.z, 6.8)
     let fallback = heist_guard_patrol(17)
     assert hm_near(fallback.0.x, p0.0.x) && hm_near(fallback.0.z, p0.0.z)
     assert hm_near(fallback.1.x, p0.1.x) && hm_near(fallback.1.z, p0.1.z)
@@ -454,15 +469,20 @@ test "heist ladders and helper functions return documented coordinates" {
     assert heist_guard_kind(5) == PISTOL
     assert heist_guard_kind(6) == SHOTGUN
     assert heist_guard_kind(7) == RIFLE
+    assert heist_guard_kind(8) == RIFLE
+    assert heist_guard_kind(9) == PISTOL
+    assert heist_guard_kind(10) == SHOTGUN
     assert heist_guard_kind(99) == RIFLE
 
     let spawns = heist_reinforce_spawns()
-    assert spawns.len() == 6
-    let xs: [f32; 6] = [-14.0, -8.0, -2.0, 4.0, 10.0, 16.0]
+    assert spawns.len() == 4
+    let xs: [f32; 4] = [-27.5, 27.5, 27.5, -27.5]
+    let zs: [f32; 4] = [-27.5, -27.5, 27.5, 27.5]
     for i in 0..spawns.len() {
         assert hm_near(spawns[i].x, xs[i])
         assert hm_near(spawns[i].y, 0.0)
-        assert hm_near(spawns[i].z, 28.0)
+        assert hm_near(spawns[i].z, zs[i])
+        assert hm_standing_clear(solids, spawns[i], 0.35)
     }
 
     assert heist_wave_kind(0) == RIFLE

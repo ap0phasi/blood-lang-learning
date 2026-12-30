@@ -51,6 +51,17 @@ priv fn max_fire_range(kind: u32) -> f32 {
     }
 }
 
+/// Heist guards open fire across the open yard so map corners are not safe.
+priv fn heist_max_fire_range(kind: u32) -> f32 {
+    if kind == PISTOL {
+        65.0
+    } else if kind == SHOTGUN {
+        50.0
+    } else {
+        85.0
+    }
+}
+
 /// True when no solid blocks the straight line from `from` to `to`.
 pub fn line_clear(solids: Vec<Solid>, from: V3, to: V3) -> bool {
     let delta = sub(to, from)
@@ -194,7 +205,7 @@ priv fn fire_bot_shot(mut s: State, b: Bot) {
     if length(right) < 0.5 { right = right_of(b.body_yaw) }
     let up = cross(right, aim)
     let spread = bot_spread(b.kind)
-    let range = max_fire_range(b.kind)
+    let range = if s.mode == MODE_HEIST { heist_max_fire_range(b.kind) } else { max_fire_range(b.kind) }
     let muzzle = add(
         add(add(b.pos, v3(0.0, 1.35, 0.0)), scale(forward_of(b.body_yaw, 0.0), 0.55)),
         scale(right_of(b.body_yaw), 0.25),
@@ -533,7 +544,12 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
             let next = old
             next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
             next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
-            next.y = 0.0
+            next.y = b.pos.y
+            // Upper-floor bots stay inside the exterior walls/ladder gaps.
+            if b.pos.y > 0.5 {
+                next.x = clampf(next.x, -10.25, 10.25)
+                next.z = clampf(next.z, -7.25, 7.25)
+            }
             b.on_ground = true
             b.vel_y = 0.0
             if dt > 0.0 {
@@ -615,7 +631,12 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
         let next = old
         next.x = bot_slide_x(s.solids, next, b.vel.x * dt, BOT_HEIGHT)
         next.z = bot_slide_z(s.solids, next, b.vel.z * dt, BOT_HEIGHT)
-        next.y = 0.0
+        next.y = b.pos.y
+        // Upper-floor bots stay inside the exterior walls/ladder gaps.
+        if b.pos.y > 0.5 {
+            next.x = clampf(next.x, -10.25, 10.25)
+            next.z = clampf(next.z, -7.25, 7.25)
+        }
         b.on_ground = true
         b.vel_y = 0.0
         if dt > 0.0 {
@@ -635,8 +656,8 @@ pub fn update_heist_bots(mut s: State, dt: f32) {
         // Persist aim/movement/ammo state before shot effects touch the state.
         s.bots[i] = b
 
-        // Firing.
-        if los && dist <= max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {
+        // Firing. Heist guards cover the whole site, not just their old short range.
+        if los && dist <= heist_max_fire_range(b.kind) && b.reload_left <= 0.0 && b.stun_t <= 0.0 {
             let spec = spec_of(b.kind)
             if b.ammo == 0 {
                 b.reload_left = spec.reload_time
