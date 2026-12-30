@@ -866,7 +866,8 @@ priv fn bot_fall(b: Bot) -> f32 {
     s * std.f32.PI * 0.5 * 0.96
 }
 
-/// Rotates a bot-local vector (x right, y up, z forward) by stun and fall.
+/// Rotates a bot-local vector (x right, y up, z forward) by stun, fall and
+/// body_yaw into world space.
 priv fn bot_rot(b: Bot, time: f32, v: V3) -> V3 {
     let roll = bot_roll(b, time)
     let cr = std.f32.cos(roll)
@@ -880,7 +881,9 @@ priv fn bot_rot(b: Bot, time: f32, v: V3) -> V3 {
     let sf = std.f32.sin(pitch)
     let y2 = y1 * cf + z1 * sf
     let z2 = 0.0 - y1 * sf + z1 * cf
-    v3(x1, y2, z2)
+    let cy = std.f32.cos(b.body_yaw)
+    let sy = std.f32.sin(b.body_yaw)
+    v3(x1 * cy + z2 * sy, y2, x1 * sy - z2 * cy)
 }
 
 /// A bot-local offset to world space, pivoting low so a fallen body rests on

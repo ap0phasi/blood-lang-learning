@@ -418,6 +418,28 @@ test "PvE frames with bots, stun, flash, fall, hurt and downed stay finite and b
     let _ = render_checked(s, mut data)
 }
 
+test "bot geometry faces along body_yaw" {
+    let b = make_bot(0, RIFLE, v3(2.0, 0.0, -3.0), 0)
+    // The visor is the front point of the head: 0.14 m forward, 1.70 m up.
+    b.body_yaw = 0.0
+    let forward = bot_point(b, 0.0, v3(0.0, 1.70, 0.14))
+    assert std.f32.abs(forward.x - 2.0) < 0.001
+    assert std.f32.abs(forward.y - 1.70) < 0.001
+    assert std.f32.abs(forward.z - (0.0 - 3.14)) < 0.001
+    // yaw = HALF_PI looks down +X.
+    b.body_yaw = std.f32.HALF_PI
+    let right = bot_point(b, 0.0, v3(0.0, 1.70, 0.14))
+    assert std.f32.abs(right.x - 2.14) < 0.001
+    assert std.f32.abs(right.y - 1.70) < 0.001
+    assert std.f32.abs(right.z + 3.0) < 0.001
+    // yaw = PI looks down +Z.
+    b.body_yaw = std.f32.PI
+    let back = bot_point(b, 0.0, v3(0.0, 1.70, 0.14))
+    assert std.f32.abs(back.x - 2.0) < 0.001
+    assert std.f32.abs(back.y - 1.70) < 0.001
+    assert std.f32.abs(back.z - (0.0 - 3.0 + 0.14)) < 0.001
+}
+
 test "bot stun, hit flash and death fall change the rendered frame" {
     let base = new_state()
     start_pve(mut base)
