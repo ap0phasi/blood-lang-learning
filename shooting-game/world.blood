@@ -139,6 +139,8 @@ pub fn new_state() -> State {
         side: 1.0,
         side_t: 1.0,
         swap_was: false,
+        rig_len: -1.0,
+        rig_clear_t: 0.0,
     }
     let weapon = Weapon {
         kind: RIFLE,

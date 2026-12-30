@@ -162,6 +162,8 @@ pub struct Camera {
     side: f32 // target shoulder, +1 right / -1 left
     side_t: f32 // smoothed shoulder
     swap_was: bool
+    rig_len: f32 // smoothed pivot-to-camera distance; -1 = uninitialised
+    rig_clear_t: f32 // seconds of clearance before extending
 }
 
 @derive(Copy)

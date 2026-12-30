@@ -76,7 +76,8 @@ blood run     # rebuild play.html
 
 | To tune | Edit |
 |---|---|
-| Camera distance, zoom, sensitivity, movement | `player.blood` |
+| Camera distance, FOV, boom collision, body fade | `camera.blood` |
+| Look sensitivity, pitch limits, movement | `player.blood` |
 | Weapon magazines, fire rate, spread, recoil, damage | `arsenal.blood` |
 | Fire control and hit resolution | `weapon.blood` |
 | PvE mode, damage, stun and respawns | `pve.blood` |

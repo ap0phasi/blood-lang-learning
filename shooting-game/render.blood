@@ -1136,22 +1136,41 @@ priv fn draw_flash(mut pen: Pen, mut out: [f32], s: State) {
     }
 }
 
+/// Scales the alpha channel of every vertex in the float range `[start, end)`.
+priv fn fade_vertices(mut out: [f32], start: u64, end: u64, factor: f32) {
+    if factor == 1.0 { return }
+    let i: u64 = start + 7
+    while i < end {
+        out[i] = out[i] * factor
+        i += STRIDE_F32
+    }
+}
+
 /// Writes the frame into `out` (8 f32 per vertex) and returns the vertex count.
 /// Whole triangles are dropped once `out` is full.
 pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
     let pen = pen_of(s.cam, aspect)
+    let body_alpha = camera_player_alpha(s)
 
     draw_floor(mut pen, mut out)
     draw_solids(mut pen, mut out, s.solids)
     draw_ladders(mut pen, mut out, s.ladders)
     draw_targets(mut pen, mut out, s.targets)
     draw_bots(mut pen, mut out, s.bots, s.time)
-    draw_player(mut pen, mut out, s)
+    if body_alpha > 0.0 {
+        let start = pen.at
+        draw_player(mut pen, mut out, s)
+        fade_vertices(mut out, start, pen.at, body_alpha)
+    }
 
     draw_shadows(mut pen, mut out, s)
     draw_tracers(mut pen, mut out, s.tracers)
     draw_sparks(mut pen, mut out, s.sparks)
-    if !climb_active(s) { draw_flash(mut pen, mut out, s) }
+    if !climb_active(s) && body_alpha > 0.0 {
+        let start = pen.at
+        draw_flash(mut pen, mut out, s)
+        fade_vertices(mut out, start, pen.at, body_alpha)
+    }
 
     draw_hud(mut pen, mut out, s)
     (pen.at / STRIDE_F32).to_u32()

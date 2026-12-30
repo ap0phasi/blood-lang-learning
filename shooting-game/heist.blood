@@ -76,6 +76,7 @@ pub fn start_heist(mut s: State) {
     s.cam.side_t = 1.0
     s.cam.swap_was = false
     s.cam.fov = 1.05
+    reset_camera_rig(mut s)
     s.weapon.kind = RIFLE
     reset_weapon(mut s)
     let bots: Vec<Bot> = []

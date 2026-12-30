@@ -618,6 +618,87 @@ test "range HUD ignores PvE-only state" {
     assert hud_same(base, odd)
 }
 
+test "uninitialised rig preserves the initial frame" {
+    let solved = new_state()
+    solved.cam.rig_len = 5.0
+    let unsolved = new_state()
+    assert unsolved.cam.rig_len == -1.0
+    assert frame_same(solved, unsolved)
+}
+
+test "body fade scales only player and flash alpha" {
+    let full = new_state()
+    full.weapon.flash_t = 0.05
+    full.cam.rig_len = 5.0
+    let faded = new_state()
+    faded.weapon.flash_t = 0.05
+    faded.cam.rig_len = 0.6
+    let da: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let db: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let na = render(full, 16.0 / 9.0, mut da.items.slice_mut(0, HOST_FLOATS))
+    let nb = render(faded, 16.0 / 9.0, mut db.items.slice_mut(0, HOST_FLOATS))
+    assert na == nb
+    assert na > 0
+    let changed: u64 = 0
+    for v in 0..na.to_u64() {
+        let i = v * 8
+        for k in 0..7 {
+            assert da[i + k] == db[i + k]
+        }
+        let full_a = da[i + 7]
+        let faded_a = db[i + 7]
+        assert faded_a <= full_a
+        if faded_a != full_a {
+            assert std.f32.abs(faded_a - full_a * 0.5) < 0.002
+            changed += 1
+        }
+    }
+    assert changed > 20
+}
+
+test "pinned camera hides the player and muzzle flash" {
+    let full = new_state()
+    full.weapon.flash_t = 0.05
+    full.cam.rig_len = 5.0
+    let hidden = new_state()
+    hidden.weapon.flash_t = 0.05
+    hidden.cam.rig_len = 0.0
+    let df: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let dh: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let nf = render(full, 16.0 / 9.0, mut df.items.slice_mut(0, HOST_FLOATS))
+    let nh = render(hidden, 16.0 / 9.0, mut dh.items.slice_mut(0, HOST_FLOATS))
+    assert nf % 3 == 0 && nh % 3 == 0
+    assert nh < nf
+    let drop = nf.to_u64() - nh.to_u64()
+    assert drop > 100
+    assert_finite(dh.view_of(), nh.to_u64() * 8)
+    let scratch: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let pen = pen_of(full.cam, 16.0 / 9.0)
+    draw_player(mut pen, mut scratch.items.slice_mut(0, HOST_FLOATS), full)
+    draw_flash(mut pen, mut scratch.items.slice_mut(0, HOST_FLOATS), full)
+    let removed = pen.at / 8
+    assert drop == removed
+}
+
+test "climbing body uses the same fade when pinned" {
+    let full = new_state()
+    full.climb.mode = CLIMB_LADDER
+    full.climb.t = 0.4
+    full.cam.rig_len = 5.0
+    let hidden = new_state()
+    hidden.climb.mode = CLIMB_LADDER
+    hidden.climb.t = 0.4
+    hidden.cam.rig_len = 0.0
+    let df: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let dh: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let nf = render(full, 16.0 / 9.0, mut df.items.slice_mut(0, HOST_FLOATS))
+    let nh = render(hidden, 16.0 / 9.0, mut dh.items.slice_mut(0, HOST_FLOATS))
+    assert nf % 3 == 0 && nh % 3 == 0
+    assert nh < nf
+    assert nf.to_u64() - nh.to_u64() > 100
+    assert_finite(dh.view_of(), nh.to_u64() * 8)
+}
+
 priv fn frame_same(a: State, b: State) -> bool {
     let da: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
     let db: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)

@@ -1,0 +1,152 @@
+namespace shooter
+
+// The over-the-shoulder camera rig: framing, aim/sprint FOV and collision.
+
+priv const AIM_FOV: f32 = 0.68
+priv const SPRINT_FOV: f32 = 0.08
+priv const SIDE_TIME: f32 = 0.15
+priv const PIVOT_STAND: f32 = 1.6
+priv const PIVOT_CROUCH: f32 = 1.15
+priv const AIM_TIME: f32 = 0.18
+priv const CAM_RADIUS: f32 = 0.20
+priv const CAM_FLOOR_CLEAR: f32 = 0.20
+priv const CAM_CEIL_CLEAR: f32 = 0.20
+priv const CAM_STEP_UP: f32 = 0.35
+priv const CAM_CEIL_ABOVE: f32 = 0.35
+priv const CAM_EXTEND_DELAY: f32 = 0.15
+priv const CAM_EXTEND_RATE: f32 = 8.0
+priv const CAM_EXTEND_DEADBAND: f32 = 0.03
+priv const CAM_FADE_NEAR: f32 = 0.35
+priv const CAM_FADE_FAR: f32 = 0.85
+
+/// Height of the camera/aim pivot above the player's feet.
+pub fn pivot_of(p: Player) -> V3 {
+    add(p.pos, v3(0.0, lerpf(PIVOT_STAND, PIVOT_CROUCH, p.crouch_t), 0.0))
+}
+
+priv fn aim_fov(aim_t: f32) -> f32 {
+    lerpf(HIP_FOV, AIM_FOV, std.f32.smoothstep(0.0, 1.0, aim_t))
+}
+
+/// Local floor/ceiling vertical bounds at a camera footprint. Low solid tops
+/// under the camera act as a floor; solid bottoms above the pivot act as a
+/// ceiling. A degenerate gap clamps to the ceiling bound.
+priv fn camera_y_bounds(solids: Vec<Solid>, x: f32, z: f32, pivot_y: f32) -> (f32, f32) {
+    let local_floor: f32 = 0.0
+    let ceiling: f32 = std.f32.INFINITY
+    let step_top = pivot_y + CAM_STEP_UP
+    let ceil_bottom = pivot_y + CAM_CEIL_ABOVE
+    for b in solids {
+        if x < b.min.x || x > b.max.x || z < b.min.z || z > b.max.z { continue }
+        if b.max.y <= step_top {
+            local_floor = std.f32.max(local_floor, b.max.y)
+        }
+        if b.min.y >= ceil_bottom {
+            ceiling = std.f32.min(ceiling, b.min.y)
+        }
+    }
+    let lo = local_floor + CAM_FLOOR_CLEAR
+    let hi = ceiling - CAM_CEIL_CLEAR
+    if lo > hi { return (hi, hi) }
+    (lo, hi)
+}
+
+/// Furthest the camera may travel from `pivot` toward `desired` without the
+/// camera sphere overlapping any solid. Returns 0..length(desired - pivot).
+priv fn camera_clearance(solids: Vec<Solid>, pivot: V3, desired: V3) -> f32 {
+    let offset = sub(desired, pivot)
+    let full = length(offset)
+    if full < 0.0001 { return full }
+    let dir = scale(offset, 1.0 / full)
+    let margin = v3(CAM_RADIUS, CAM_RADIUS, CAM_RADIUS)
+    let best = full
+    for b in solids {
+        if ray_box(pivot, dir, sub(b.min, margin), add(b.max, margin)) is .Some(t) {
+            best = std.f32.min(best, t)
+        }
+    }
+    clampf(best, 0.0, full)
+}
+
+pub fn update_camera(mut s: State, input: Input) {
+    let dt = clampf(input.dt, 0.0, MAX_DT)
+
+    let swap_pressed = input.swap && !s.cam.swap_was
+    s.cam.swap_was = input.swap
+    if swap_pressed { s.cam.side = 0.0 - s.cam.side }
+    let side_step = dt / SIDE_TIME
+    s.cam.side_t = clampf(s.cam.side, s.cam.side_t - side_step, s.cam.side_t + side_step)
+
+    // The smoothed sprint kick is whatever the last FOV had on top of the aim FOV.
+    let climbing = climb_active(s)
+    let kick = clampf(s.cam.fov - aim_fov(s.cam.aim_t), 0.0, SPRINT_FOV)
+    let step = dt / AIM_TIME
+    let goal: f32 = if input.aim && !climbing { 1.0 } else { 0.0 }
+    s.cam.aim_t = clampf(goal, s.cam.aim_t - step, s.cam.aim_t + step)
+    let t = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
+    let running = !climbing && sprinting(input) && s.player.speed > WALK_SPEED + 0.3
+    let kick_goal: f32 = if running { SPRINT_FOV } else { 0.0 }
+    s.cam.fov = aim_fov(s.cam.aim_t) + approach(kick, kick_goal, 8.0, dt)
+
+    let yaw = s.cam.yaw + s.cam.recoil_yaw
+    let pitch = s.cam.pitch + s.cam.recoil_pitch
+    s.cam.forward = forward_of(yaw, pitch)
+    s.cam.right = right_of(yaw)
+    s.cam.up = cross(s.cam.right, s.cam.forward)
+
+    let pivot = pivot_of(s.player)
+    let shoulder = add(
+        scale(s.cam.right, lerpf(0.75, 0.72, t) * s.cam.side_t),
+        scale(s.cam.up, lerpf(0.25, 0.2, t)),
+    )
+    let desired = sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
+
+    let yb = camera_y_bounds(s.solids, desired.x, desired.z, pivot.y)
+    desired.y = clampf(desired.y, yb.0, yb.1)
+
+    let offset = sub(desired, pivot)
+    let full = length(offset)
+    let dir = if full > 0.000001 { scale(offset, 1.0 / full) } else { v3(0.0, 0.0, 0.0) }
+    let safe = camera_clearance(s.solids, pivot, desired)
+
+    if s.cam.rig_len < 0.0 {
+        s.cam.rig_len = safe
+        s.cam.rig_clear_t = 0.0
+    }
+    if safe < s.cam.rig_len {
+        s.cam.rig_len = safe
+        s.cam.rig_clear_t = 0.0
+    } else if safe > s.cam.rig_len + CAM_EXTEND_DEADBAND {
+        s.cam.rig_clear_t += dt
+    } else if s.cam.rig_clear_t < CAM_EXTEND_DELAY {
+        s.cam.rig_clear_t = 0.0
+    }
+    // Once the delay has elapsed, keep approaching until the boom snaps to
+    // `safe`; clearing the timer afterwards re-arms the hysteresis delay.
+    if s.cam.rig_clear_t >= CAM_EXTEND_DELAY && safe > s.cam.rig_len {
+        s.cam.rig_len = std.f32.min(safe, approach(s.cam.rig_len, safe, CAM_EXTEND_RATE, dt))
+        if safe - s.cam.rig_len < 0.01 {
+            s.cam.rig_len = safe
+            s.cam.rig_clear_t = 0.0
+        }
+    }
+
+    if full <= 0.000001 {
+        s.cam.rig_len = 0.0
+        s.cam.pos = pivot
+    } else {
+        s.cam.pos = add(pivot, scale(dir, s.cam.rig_len))
+    }
+}
+
+/// Snap the collision rig to its solved length on the next camera update.
+pub fn reset_camera_rig(mut s: State) {
+    s.cam.rig_len = -1.0
+    s.cam.rig_clear_t = 0.0
+}
+
+/// 1 = fully visible player, 0 = hidden because the camera is too close.
+pub fn camera_player_alpha(s: State) -> f32 {
+    if s.cam.rig_len < 0.0 { return 1.0 }
+    std.f32.smoothstep(CAM_FADE_NEAR, CAM_FADE_FAR, s.cam.rig_len)
+}

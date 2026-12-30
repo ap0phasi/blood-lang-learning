@@ -77,6 +77,7 @@ pub fn start_pve(mut s: State) {
     s.time = 0.0
     s.cam.recoil_pitch = 0.0
     s.cam.recoil_yaw = 0.0
+    reset_camera_rig(mut s)
     s.player.hp = FIGHTER_HP
     s.player.pos = v3(0.0, 0.0, 18.0)
     s.player.vel = v3(0.0, 0.0, 0.0)
@@ -124,6 +125,7 @@ pub fn respawn_player(mut s: State) {
     s.climb = climb_idle()
     s.cam.recoil_pitch = 0.0
     s.cam.recoil_yaw = 0.0
+    reset_camera_rig(mut s)
     reset_weapon(mut s)
 }
 

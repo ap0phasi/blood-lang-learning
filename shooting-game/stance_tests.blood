@@ -116,7 +116,9 @@ test "shoulder swap mirrors the camera and muzzle across the player" {
     input.swap = true
     stance_advance(mut s, input, 1)
     assert stance_near(s.cam.side, -1.0)
-    stance_advance(mut s, input, 30)
+    // The crossing side offset temporarily shortens the boom; wait for the
+    // delayed/smoothed extension to settle before checking the exact mirror.
+    stance_advance(mut s, input, 60)
     assert stance_near(s.cam.side, -1.0)
     assert stance_near(s.cam.side_t, -1.0)
     assert stance_near(s.cam.pos.x - s.player.pos.x, 0.0 - cam_dx)

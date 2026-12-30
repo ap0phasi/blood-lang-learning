@@ -1,0 +1,610 @@
+namespace shooter
+
+// Camera collision/smoothing solver tests.
+
+priv const CT_DT: f32 = 1.0 / 60.0
+
+priv fn ct_input() -> Input {
+    Input {
+        dt: CT_DT,
+        aspect: 1.777,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        move_x: 0.0,
+        move_z: 0.0,
+        fire: false,
+        aim: false,
+        sprint: false,
+        jump: false,
+        reload: false,
+        crouch: false,
+        swap: false,
+        slot: 0,
+        cycle: 0,
+    }
+}
+
+priv fn ct_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn ct_box(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> Solid {
+    Solid { min: v3(x0, y0, z0), max: v3(x1, y1, z1), color: v3(0.5, 0.5, 0.5) }
+}
+
+priv fn ct_cam(pos: V3, yaw: f32, pitch: f32) -> State {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    s.player.pos = pos
+    s.player.vel = v3(0.0, 0.0, 0.0)
+    s.player.vel_y = 0.0
+    s.player.on_ground = true
+    s.player.crouched = false
+    s.player.crouch_t = 0.0
+    s.player.body_yaw = yaw
+    s.cam.yaw = yaw
+    s.cam.pitch = pitch
+    s.cam.aim_t = 0.0
+    s.cam.recoil_pitch = 0.0
+    s.cam.recoil_yaw = 0.0
+    s.cam.side = 1.0
+    s.cam.side_t = 1.0
+    s.cam.swap_was = false
+    s.cam.fov = 1.05
+    reset_camera_rig(mut s)
+    s
+}
+
+priv fn ct_room(pitch: f32) -> State {
+    let s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, pitch)
+    s.solids.push(ct_box(-10.0, 10.0, -0.2, 0.0, -10.0, 10.0))
+    s.solids.push(ct_box(-10.0, 10.0, 3.0, 3.2, -10.0, 10.0))
+    s
+}
+
+priv fn ct_run_camera(mut s: State, frames: u64) {
+    let input = ct_input()
+    for _ in 0..frames { update_camera(mut s, input) }
+}
+
+/// Unclamped hip/aim desired point before the vertical clearance clamp.
+priv fn ct_desired_point(s: State) -> V3 {
+    let pivot = pivot_of(s.player)
+    let t = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
+    let shoulder = add(
+        scale(s.cam.right, lerpf(0.75, 0.72, t) * s.cam.side_t),
+        scale(s.cam.up, lerpf(0.25, 0.2, t)),
+    )
+    sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
+}
+
+/// Length from the pivot to the unclamped hip/aim desired point.
+priv fn ct_full_desired(s: State) -> f32 {
+    length(sub(ct_desired_point(s), pivot_of(s.player)))
+}
+
+priv fn ct_horiz_dist(a: V3, b: V3) -> f32 { std.f32.hypot(a.x - b.x, a.z - b.z) }
+
+priv fn ct_point_box_dist(p: V3, b: Solid) -> f32 {
+    let c = v3(
+        clampf(p.x, b.min.x, b.max.x),
+        clampf(p.y, b.min.y, b.max.y),
+        clampf(p.z, b.min.z, b.max.z),
+    )
+    length(sub(p, c))
+}
+
+priv fn ct_v3_near(a: V3, b: V3, tol: f32) -> bool { length(sub(a, b)) < tol }
+
+priv fn ct_strict_inside(b: Solid, p: V3, tol: f32) -> bool {
+    p.x > b.min.x + tol && p.x < b.max.x - tol
+        && p.y > b.min.y + tol && p.y < b.max.y - tol
+        && p.z > b.min.z + tol && p.z < b.max.z - tol
+}
+
+priv fn ct_any_inside(solids: Vec<Solid>, p: V3, tol: f32) -> bool {
+    for b in solids {
+        if ct_strict_inside(b, p, tol) { return true }
+    }
+    false
+}
+
+/// 3 m room with floor top 0, ceiling underside 3.0 and far perimeter walls.
+priv fn ct_room_walled(pitch: f32) -> State {
+    let s = ct_room(pitch)
+    s.solids.push(ct_box(-10.2, -10.0, 0.0, 3.0, -10.0, 10.0))
+    s.solids.push(ct_box(10.0, 10.2, 0.0, 3.0, -10.0, 10.0))
+    s.solids.push(ct_box(-10.0, 10.0, 0.0, 3.0, -10.2, -10.0))
+    s.solids.push(ct_box(-10.0, 10.0, 0.0, 3.0, 10.0, 10.2))
+    reset_camera_rig(mut s)
+    s
+}
+
+/// Synthetic heist-like fixture: 3 m high 8 m square room, perimeter walls,
+/// a centered doorway wall at z = 0 and a low crate in the front-left room.
+priv fn ct_heist_fixture() -> Vec<Solid> {
+    let solids: Vec<Solid> = []
+    solids.push(ct_box(-6.0, 6.0, -0.2, 0.0, -6.0, 6.0))
+    solids.push(ct_box(-6.0, 6.0, 3.0, 3.2, -6.0, 6.0))
+    solids.push(ct_box(-4.2, -4.0, 0.0, 3.0, -4.0, 4.0))
+    solids.push(ct_box(4.0, 4.2, 0.0, 3.0, -4.0, 4.0))
+    solids.push(ct_box(-4.0, 4.0, 0.0, 3.0, -4.2, -4.0))
+    solids.push(ct_box(-4.0, 4.0, 0.0, 3.0, 4.0, 4.2))
+    solids.push(ct_box(-4.0, -1.0, 0.0, 3.0, -0.1, 0.1))
+    solids.push(ct_box(1.0, 4.0, 0.0, 3.0, -0.1, 0.1))
+    solids.push(ct_box(-3.0, -1.8, 0.0, 1.0, 1.6, 2.8))
+    solids
+}
+
+/// Identical non-zero aim/recoil/side pose used by the orientation invariance test.
+priv fn ct_orient_state() -> State {
+    let s = ct_cam(v3(0.0, 0.0, 0.0), 0.7, -0.3)
+    s.cam.aim_t = 0.5
+    s.cam.recoil_pitch = 0.12
+    s.cam.recoil_yaw = -0.07
+    s.cam.side = -1.0
+    s.cam.side_t = -1.0
+    s.cam.fov = 0.9
+    s
+}
+
+test "camera_clearance open path returns full length" {
+    let solids: Vec<Solid> = []
+    let pivot = v3(0.0, 1.6, 0.0)
+    let desired = v3(0.0, 1.6, -5.0)
+    assert ct_near(camera_clearance(solids, pivot, desired), 5.0)
+}
+
+test "camera_clearance wall midway returns distance to the expanded face" {
+    let solids: Vec<Solid> = []
+    solids.push(ct_box(-1.0, 1.0, 0.0, 3.0, -3.0, -2.8))
+    let pivot = v3(0.0, 1.6, 0.0)
+    let desired = v3(0.0, 1.6, -5.0)
+    let safe = camera_clearance(solids, pivot, desired)
+    // Wall near face at z = -2.8 expands to -2.6.
+    assert std.f32.abs(safe - 2.6) < 0.01
+}
+
+test "camera_clearance pivot inside expanded solid returns zero" {
+    let solids: Vec<Solid> = []
+    solids.push(ct_box(-1.0, 1.0, 0.0, 3.0, -1.0, 1.0))
+    // Just outside the original box but inside the CAM_RADIUS expansion.
+    let pivot = v3(0.0, 1.6, 1.1)
+    let desired = v3(0.0, 1.6, 5.0)
+    assert ct_near(camera_clearance(solids, pivot, desired), 0.0)
+}
+
+test "camera_y_bounds picks local floors and overhead ceilings" {
+    let solids: Vec<Solid> = []
+    // A floor slab whose top (3.2) is too high above the pivot to count as floor.
+    solids.push(ct_box(-5.0, 5.0, 0.0, 3.2, -5.0, 5.0))
+    // A crate top at 1.0 under the desired footprint becomes the local floor.
+    solids.push(ct_box(-2.0, 2.0, 0.0, 1.0, -2.0, 2.0))
+    // A ceiling slab with min y 3.0.
+    solids.push(ct_box(-5.0, 5.0, 3.0, 3.2, -5.0, 5.0))
+    // A too-tall box (top 2.2) must be ignored as a floor.
+    solids.push(ct_box(-1.0, 1.0, 0.0, 2.2, -1.0, 1.0))
+    let yb = camera_y_bounds(solids, 0.0, 0.0, 1.6)
+    assert ct_near(yb.0, 1.2)
+    assert ct_near(yb.1, 2.8)
+}
+
+test "camera_y_bounds with no solids has ground floor and a huge ceiling" {
+    let solids: Vec<Solid> = []
+    let yb = camera_y_bounds(solids, 0.0, 0.0, 1.6)
+    assert ct_near(yb.0, 0.2)
+    assert yb.1 > 1000.0
+}
+
+test "camera_y_bounds clamps a degenerate gap to the ceiling bound" {
+    let solids: Vec<Solid> = []
+    // Floor top and ceiling bottom both at pivot_y + CAM_STEP_UP / CAM_CEIL_ABOVE.
+    solids.push(ct_box(-1.0, 1.0, 0.0, 1.95, -1.0, 1.0))
+    solids.push(ct_box(-1.0, 1.0, 1.95, 2.5, -1.0, 1.0))
+    let yb = camera_y_bounds(solids, 0.0, 0.0, 1.6)
+    assert ct_near(yb.0, 1.75)
+    assert ct_near(yb.1, 1.75)
+}
+
+test "a 3 m room does not pinch the hip camera when looking down or up" {
+    let input = ct_input()
+
+    let down = ct_room(-0.35)
+    update_camera(mut down, input)
+    let pivot_d = pivot_of(down.player)
+    let dist_d = length(sub(down.cam.pos, pivot_d))
+    assert dist_d > 3.1
+    assert ct_near(down.cam.rig_len, dist_d)
+    assert down.cam.pos.y >= 0.2 - 0.01 && down.cam.pos.y <= 2.8 + 0.01
+    let down_pos = down.cam.pos
+    let down_rig = down.cam.rig_len
+    for _ in 0..10 { update_camera(mut down, input) }
+    assert length(sub(down.cam.pos, down_pos)) < 0.001
+    assert ct_near(down.cam.rig_len, down_rig)
+    assert ct_near(down.player.pos.y, 0.0)
+    assert ct_near(down.cam.yaw, 0.0)
+    assert ct_near(down.cam.pitch, -0.35)
+
+    let up = ct_room(0.35)
+    update_camera(mut up, input)
+    let pivot_u = pivot_of(up.player)
+    let dist_u = length(sub(up.cam.pos, pivot_u))
+    assert dist_u > 3.1
+    assert ct_near(up.cam.rig_len, dist_u)
+    assert up.cam.pos.y >= 0.2 - 0.01 && up.cam.pos.y <= 2.8 + 0.01
+    let up_pos = up.cam.pos
+    let up_rig = up.cam.rig_len
+    for _ in 0..10 { update_camera(mut up, input) }
+    assert length(sub(up.cam.pos, up_pos)) < 0.001
+    assert ct_near(up.cam.rig_len, up_rig)
+}
+
+test "3 m room pitch sweep keeps hip and aim camera inside vertical bounds and horizontal boom" {
+    let pitches: [f32; 13] = [
+        -1.2, -1.0, -0.8, -0.6, -0.4, -0.2, 0.0,
+        0.2, 0.4, 0.6, 0.8, 1.0, 1.2,
+    ]
+    let hip_input = ct_input()
+
+    // Hip sweep.
+    let hip = ct_room_walled(0.0)
+    for i in 0..13 {
+        hip.cam.pitch = pitches[i]
+        reset_camera_rig(mut hip)
+        update_camera(mut hip, hip_input)
+        let pivot = pivot_of(hip.player)
+        let desired = ct_desired_point(hip)
+        assert hip.cam.pos.y >= CAM_FLOOR_CLEAR - 0.01
+        assert hip.cam.pos.y <= 3.0 - CAM_CEIL_CLEAR + 0.01
+        let want_h = ct_horiz_dist(desired, pivot)
+        let got_h = ct_horiz_dist(hip.cam.pos, pivot)
+        assert std.f32.abs(got_h - want_h) < 0.02
+    }
+
+    // Hip pitch -0.5 looks down; the camera reaches the ceiling clearance.
+    hip.cam.pitch = -0.5
+    reset_camera_rig(mut hip)
+    update_camera(mut hip, hip_input)
+    assert std.f32.abs(hip.cam.pos.y - 2.8) < 0.02
+
+    // Hip pitch +0.5 looks up. The 0.25 m up-shoulder offset keeps the
+    // unclamped desired y at 0.2373, still above the 0.2 floor limit, so the
+    // floor clamp engages one sweep step later at +0.6.
+    hip.cam.pitch = 0.5
+    reset_camera_rig(mut hip)
+    update_camera(mut hip, hip_input)
+    let unclamped_05 = 1.6 + 0.25 * std.f32.cos(0.5) - 3.3 * std.f32.sin(0.5)
+    assert std.f32.abs(hip.cam.pos.y - unclamped_05) < 0.005
+    hip.cam.pitch = 0.6
+    reset_camera_rig(mut hip)
+    update_camera(mut hip, hip_input)
+    assert std.f32.abs(hip.cam.pos.y - 0.2) < 0.02
+
+    // Aim sweep: hold aim until fully aimed, then sample each pitch.
+    let aim_input = ct_input()
+    aim_input.aim = true
+    let aim = ct_room_walled(0.0)
+    aim.cam.aim_t = 1.0
+    for _ in 0..15 { update_camera(mut aim, aim_input) }
+    assert aim.cam.aim_t > 0.99
+    for i in 0..13 {
+        aim.cam.pitch = pitches[i]
+        reset_camera_rig(mut aim)
+        update_camera(mut aim, aim_input)
+        let pivot = pivot_of(aim.player)
+        let desired = ct_desired_point(aim)
+        assert aim.cam.aim_t > 0.99
+        assert aim.cam.pos.y >= CAM_FLOOR_CLEAR - 0.01
+        assert aim.cam.pos.y <= 3.0 - CAM_CEIL_CLEAR + 0.01
+        let want_h = ct_horiz_dist(desired, pivot)
+        let got_h = ct_horiz_dist(aim.cam.pos, pivot)
+        assert std.f32.abs(got_h - want_h) < 0.02
+    }
+}
+
+test "heist-like fixture never clips the camera across spots, yaws, pitches, sides and aim" {
+    let solids = ct_heist_fixture()
+    let spots: [V3; 10] = [
+        v3(0.0, 0.0, 2.0), // front room centre
+        v3(0.0, 0.0, -2.0), // back room centre
+        v3(3.4, 0.0, 3.4), // corners inset 0.6 from the perimeter walls
+        v3(3.4, 0.0, -3.4),
+        v3(-3.4, 0.0, 3.4),
+        v3(-3.4, 0.0, -3.4),
+        v3(0.0, 0.0, 0.7), // just before the doorway
+        v3(0.0, 0.0, 0.0), // inside the doorway
+        v3(0.0, 0.0, -0.7), // just after the doorway
+        v3(-2.4, 0.0, 0.8), // crouched behind the crate
+    ]
+    let yaws: [f32; 6] = [0.0, 0.7, 1.57, 2.5, 3.14, -0.8]
+    let pitches: [f32; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0]
+
+    for si in 0..10 {
+        for yi in 0..6 {
+            for pi in 0..5 {
+                for side_i in 0..2 {
+                    for aim_i in 0..2 {
+                        let s = ct_cam(spots[si], yaws[yi], pitches[pi])
+                        let crouched = si == 9
+                        s.player.crouched = crouched
+                        s.player.crouch_t = if crouched { 1.0 } else { 0.0 }
+                        for b in solids { s.solids.push(b) }
+                        let side: f32 = if side_i == 0 { 1.0 } else { -1.0 }
+                        s.cam.side = side
+                        s.cam.side_t = side
+                        let aiming = aim_i == 1
+                        s.cam.aim_t = if aiming { 1.0 } else { 0.0 }
+                        s.cam.fov = if aiming { 0.68 } else { 1.05 }
+                        reset_camera_rig(mut s)
+                        let input = ct_input()
+                        input.aim = aiming
+                        for _ in 0..3 { update_camera(mut s, input) }
+
+                        let pivot = pivot_of(s.player)
+                        assert !ct_any_inside(solids, s.cam.pos, 0.001)
+                        for b in solids {
+                            assert ct_point_box_dist(s.cam.pos, b) >= CAM_RADIUS - 0.03
+                        }
+                        let cam_dist = length(sub(s.cam.pos, pivot))
+                        assert camera_clearance(s.solids, pivot, s.cam.pos) >= cam_dist - 0.005
+                        let yb = camera_y_bounds(s.solids, s.cam.pos.x, s.cam.pos.z, pivot.y)
+                        assert s.cam.pos.y >= yb.0 - 0.03
+                        assert s.cam.pos.y <= yb.1 + 0.03
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "open space keeps the full hip distance and snaps the rig from -1" {
+    let s = new_state()
+    assert s.cam.rig_len == -1.0
+    update_camera(mut s, ct_input())
+    let pivot = pivot_of(s.player)
+    let dist = length(sub(s.cam.pos, pivot))
+    let expected = ct_full_desired(s)
+    assert expected > 3.1
+    assert ct_near(s.cam.rig_len, expected)
+    assert ct_near(dist, expected)
+    assert ct_near(s.cam.pos.x, 0.75)
+}
+
+test "the boom retracts immediately, waits, extends smoothly and respects the deadband" {
+    let wall = ct_box(-2.0, 2.0, 0.0, 3.0, 2.0, 2.2)
+    let s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, 0.0)
+    s.solids.push(wall)
+    let input = ct_input()
+    update_camera(mut s, input)
+    let short = s.cam.rig_len
+    assert short > 1.0 && short < 2.5
+
+    // Moving the wall 0.02 m farther grows clearance by less than the deadband.
+    s.solids[0].min.z += 0.02
+    s.solids[0].max.z += 0.02
+    for _ in 0..30 { update_camera(mut s, input) }
+    assert ct_near(s.cam.rig_len, short)
+    assert s.cam.rig_clear_t == 0.0
+
+    // Clear the wall: no extension on the first frame or before the delay.
+    s.solids.clear()
+    update_camera(mut s, input)
+    assert ct_near(s.cam.rig_len, short)
+    for _ in 0..7 { update_camera(mut s, input) }
+    // 8 frames = 0.133 s is still short of CAM_EXTEND_DELAY (0.15 s).
+    assert ct_near(s.cam.rig_len, short)
+    assert s.cam.rig_clear_t < CAM_EXTEND_DELAY
+    update_camera(mut s, input)
+    update_camera(mut s, input)
+    assert s.cam.rig_len > short
+    assert s.cam.rig_len <= ct_full_desired(s)
+    // It reaches the full open distance within 2 s.
+    for _ in 0..120 { update_camera(mut s, input) }
+    let full = ct_full_desired(s)
+    assert s.cam.rig_len > 3.1
+    assert std.f32.abs(s.cam.rig_len - full) < 0.01
+
+    // Shrinking retracts immediately and resets the extension timer.
+    s.solids.push(wall)
+    update_camera(mut s, input)
+    assert ct_near(s.cam.rig_len, short)
+    assert s.cam.rig_clear_t == 0.0
+    s.solids.clear()
+    update_camera(mut s, input)
+    assert ct_near(s.cam.rig_len, short)
+    assert s.cam.rig_clear_t > 0.0 && s.cam.rig_clear_t < CAM_EXTEND_DELAY
+}
+
+test "reset_camera_rig snaps the boom back to full on the next update" {
+    let s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, 0.0)
+    s.solids.push(ct_box(-2.0, 2.0, 0.0, 3.0, 2.0, 2.2))
+    let input = ct_input()
+    update_camera(mut s, input)
+    assert s.cam.rig_len < 2.5
+    s.solids.clear()
+    reset_camera_rig(mut s)
+    assert s.cam.rig_len == -1.0
+    assert s.cam.rig_clear_t == 0.0
+    update_camera(mut s, input)
+    assert s.cam.rig_len > 3.1
+    assert ct_near(s.cam.rig_len, ct_full_desired(s))
+}
+
+test "walking away from a wall retracts at once, waits, then extends smoothly without crossing the wall" {
+    let wall = ct_box(-3.0, 3.0, 0.0, 3.0, 2.0, 2.2)
+    let s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, 0.0)
+    s.solids.push(wall)
+    update_camera(mut s, ct_input())
+    let start_len = s.cam.rig_len
+    assert start_len < 2.5
+    assert s.cam.pos.z <= 1.8 + 0.01
+
+    // Hold forward (yaw 0 looks down -z) to walk away from the wall.
+    let input = ct_input()
+    input.move_z = 1.0
+    let began = false
+    for _ in 0..100 {
+        let before = s.cam.rig_len
+        update_look(mut s, input)
+        update_player(mut s, input)
+        update_camera(mut s, input)
+        // The camera never crosses the wall's expanded near face (z = 1.8).
+        assert s.cam.pos.z <= 1.8 + 0.01
+        let full = ct_full_desired(s)
+        assert s.cam.rig_len <= full + 0.001
+        assert s.cam.rig_len - before < 0.45
+        if !began && s.cam.rig_len > start_len + 0.0001 { began = true }
+        if began {
+            assert s.cam.rig_len >= before - 0.0001
+        }
+    }
+    assert began
+    let full = ct_full_desired(s)
+    assert full > 3.1
+    assert s.cam.rig_len > 3.1
+    assert s.cam.rig_len > full * 0.9
+    assert std.f32.abs(s.cam.rig_len - full) < 0.01
+}
+
+test "camera collision leaves yaw, pitch, aim, recoil, fov and basis vectors unchanged" {
+    let clear = ct_orient_state()
+    let blocked = ct_orient_state()
+    blocked.solids.push(ct_box(-3.0, 1.0, 0.0, 4.0, 0.6, 1.4))
+
+    let input = ct_input()
+    input.aim = true
+    for _ in 0..6 {
+        update_camera(mut clear, input)
+        update_camera(mut blocked, input)
+    }
+
+    assert ct_near(clear.cam.yaw, blocked.cam.yaw)
+    assert ct_near(clear.cam.pitch, blocked.cam.pitch)
+    assert ct_near(clear.cam.aim_t, blocked.cam.aim_t)
+    assert clear.cam.aim_t > 0.99
+    assert ct_near(clear.cam.recoil_pitch, blocked.cam.recoil_pitch)
+    assert ct_near(clear.cam.recoil_yaw, blocked.cam.recoil_yaw)
+    assert clear.cam.recoil_pitch > 0.1
+    assert std.f32.abs(clear.cam.recoil_yaw) > 0.05
+    assert ct_near(clear.cam.fov, blocked.cam.fov)
+    assert ct_v3_near(clear.cam.forward, blocked.cam.forward, 0.0001)
+    assert ct_v3_near(clear.cam.right, blocked.cam.right, 0.0001)
+    assert ct_v3_near(clear.cam.up, blocked.cam.up, 0.0001)
+    assert clear.cam.rig_len > 2.0
+    assert blocked.cam.rig_len < 1.5
+    assert clear.cam.rig_len > blocked.cam.rig_len + 0.3
+    assert length(sub(clear.cam.pos, blocked.cam.pos)) > 0.3
+}
+
+test "start_heist, start_pve and respawn_player reset the camera rig" {
+    let h = new_state()
+    h.cam.rig_len = 0.5
+    h.cam.rig_clear_t = 0.1
+    start_heist(mut h)
+    assert h.cam.rig_len == -1.0
+    assert h.cam.rig_clear_t == 0.0
+
+    let p = new_state()
+    p.cam.rig_len = 0.5
+    p.cam.rig_clear_t = 0.1
+    start_pve(mut p)
+    assert p.cam.rig_len == -1.0
+    assert p.cam.rig_clear_t == 0.0
+
+    p.cam.rig_len = 0.5
+    p.cam.rig_clear_t = 0.1
+    respawn_player(mut p)
+    assert p.cam.rig_len == -1.0
+    assert p.cam.rig_clear_t == 0.0
+}
+
+test "walking through a centered doorway keeps the camera smooth and out of walls" {
+    let wall_left = ct_box(-5.0, -1.0, 0.0, 3.0, -0.1, 0.1)
+    let wall_right = ct_box(1.0, 5.0, 0.0, 3.0, -0.1, 0.1)
+    let s = ct_cam(v3(0.0, 0.0, 3.0), 0.0, 0.0)
+    s.solids.push(wall_left)
+    s.solids.push(wall_right)
+    let input = ct_input()
+    input.move_z = 1.0
+
+    // First frame snaps the rig from -1; start tracking after it.
+    update_look(mut s, input)
+    update_player(mut s, input)
+    update_camera(mut s, input)
+    assert !ct_strict_inside(wall_left, s.cam.pos, 0.001)
+    assert !ct_strict_inside(wall_right, s.cam.pos, 0.001)
+    let prev = s.cam.pos
+    let min_rig = s.cam.rig_len
+    for _ in 0..179 {
+        update_look(mut s, input)
+        update_player(mut s, input)
+        update_camera(mut s, input)
+        assert length(sub(s.cam.pos, prev)) < 0.25
+        assert !ct_strict_inside(wall_left, s.cam.pos, 0.001)
+        assert !ct_strict_inside(wall_right, s.cam.pos, 0.001)
+        min_rig = std.f32.min(min_rig, s.cam.rig_len)
+        prev = s.cam.pos
+    }
+    assert s.player.pos.z < -1.5
+    assert s.cam.rig_len > 3.1
+    assert min_rig > 2.5
+    let _ = dbg(min_rig)
+}
+
+test "camera_player_alpha maps rig length to a fade factor" {
+    let s = new_state()
+    s.cam.rig_len = -1.0
+    assert ct_near(camera_player_alpha(s), 1.0)
+    s.cam.rig_len = 0.0
+    assert ct_near(camera_player_alpha(s), 0.0)
+    s.cam.rig_len = 0.35
+    assert ct_near(camera_player_alpha(s), 0.0)
+    s.cam.rig_len = 0.6
+    assert ct_near(camera_player_alpha(s), 0.5)
+    s.cam.rig_len = 0.85
+    assert ct_near(camera_player_alpha(s), 1.0)
+    s.cam.rig_len = 5.0
+    assert ct_near(camera_player_alpha(s), 1.0)
+}
+
+test "camera_player_alpha is monotonic across the fade band" {
+    let s = new_state()
+    let lengths: [f32; 5] = [0.2, 0.4, 0.6, 0.8, 1.0]
+    let prev: f32 = -1.0
+    for i in 0..5 {
+        s.cam.rig_len = lengths[i]
+        let alpha = camera_player_alpha(s)
+        assert alpha >= prev
+        prev = alpha
+    }
+}
+
+test "the solved camera is never strictly inside an original solid" {
+    // Room: backed against a wall under a low ceiling.
+    let room: Vec<Solid> = []
+    room.push(ct_box(-5.0, 5.0, -0.2, 0.0, -5.0, 5.0))
+    room.push(ct_box(-5.0, 5.0, 3.0, 3.2, -5.0, 5.0))
+    room.push(ct_box(-5.0, 5.0, 0.0, 3.0, 1.0, 1.2))
+    let room_s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, -0.35)
+    for b in room { room_s.solids.push(b) }
+    ct_run_camera(mut room_s, 3)
+    assert !ct_any_inside(room, room_s.cam.pos, 0.001)
+
+    // Door flank: just past a wall with an opening, camera side near the jamb.
+    let door: Vec<Solid> = []
+    door.push(ct_box(-5.0, -1.0, 0.0, 3.0, -0.1, 0.1))
+    door.push(ct_box(1.0, 5.0, 0.0, 3.0, -0.1, 0.1))
+    let door_s = ct_cam(v3(0.6, 0.0, -0.6), 0.0, 0.0)
+    for b in door { door_s.solids.push(b) }
+    ct_run_camera(mut door_s, 3)
+    assert !ct_any_inside(door, door_s.cam.pos, 0.001)
+
+    // Crate under the desired camera: the vertical clamp lifts it over the top.
+    let crate: Vec<Solid> = []
+    crate.push(ct_box(-1.0, 2.0, 0.0, 1.0, 2.0, 4.0))
+    let crate_s = ct_cam(v3(0.0, 0.0, 0.0), 0.0, 0.35)
+    for b in crate { crate_s.solids.push(b) }
+    ct_run_camera(mut crate_s, 3)
+    assert !ct_any_inside(crate, crate_s.cam.pos, 0.001)
+    assert crate_s.cam.pos.y >= 1.2 - 0.01
+    assert crate_s.cam.rig_len > 3.1
+}

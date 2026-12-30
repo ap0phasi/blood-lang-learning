@@ -3,8 +3,6 @@ namespace shooter
 // Look, movement and the over-the-shoulder camera.
 
 priv const HIP_FOV: f32 = 1.05
-priv const AIM_FOV: f32 = 0.68
-priv const SPRINT_FOV: f32 = 0.08
 priv const HIP_SENS: f32 = 0.0022
 priv const PITCH_LIMIT: f32 = 1.2
 priv const WALK_SPEED: f32 = 4.2
@@ -18,11 +16,6 @@ priv const BODY_RADIUS: f32 = 0.35
 priv const BODY_HEIGHT: f32 = 1.8
 priv const CROUCH_HEIGHT: f32 = 1.2
 priv const CROUCH_TIME: f32 = 0.15
-priv const SIDE_TIME: f32 = 0.15
-priv const PIVOT_STAND: f32 = 1.6
-priv const PIVOT_CROUCH: f32 = 1.15
-priv const AIM_TIME: f32 = 0.18
-priv const CAM_MARGIN: f32 = 0.2
 priv const STRIDE: f32 = 4.0 // walk_phase radians per metre
 priv const MAX_DT: f32 = 0.05
 priv const STUN_SCALE: f32 = 0.25
@@ -237,64 +230,4 @@ pub fn update_player(mut s: State, input: Input) {
         let heading = std.f32.atan2(wish.x, 0.0 - wish.z)
         s.player.body_yaw = turn_toward(s.player.body_yaw, heading, 10.0, dt)
     }
-}
-
-/// Height of the camera/aim pivot above the player's feet.
-pub fn pivot_of(p: Player) -> V3 {
-    add(p.pos, v3(0.0, lerpf(PIVOT_STAND, PIVOT_CROUCH, p.crouch_t), 0.0))
-}
-
-priv fn aim_fov(aim_t: f32) -> f32 {
-    lerpf(HIP_FOV, AIM_FOV, std.f32.smoothstep(0.0, 1.0, aim_t))
-}
-
-/// Pulls `desired` toward `pivot` so the camera stays out of solids and floor.
-priv fn unobstructed(solids: Vec<Solid>, pivot: V3, desired: V3) -> V3 {
-    let offset = sub(desired, pivot)
-    let reach_len = length(offset)
-    let dir = normalize(offset)
-    let margin = v3(CAM_MARGIN, CAM_MARGIN, CAM_MARGIN)
-    let best = reach_len
-    for b in solids {
-        if ray_box(pivot, dir, sub(b.min, margin), add(b.max, margin)) is .Some(t) {
-            best = std.f32.min(best, t)
-        }
-    }
-    if dir.y < 0.0 { best = std.f32.min(best, std.f32.max((CAM_MARGIN - pivot.y) / dir.y, 0.0)) }
-    add(pivot, scale(dir, best))
-}
-
-pub fn update_camera(mut s: State, input: Input) {
-    let dt = clampf(input.dt, 0.0, MAX_DT)
-
-    let swap_pressed = input.swap && !s.cam.swap_was
-    s.cam.swap_was = input.swap
-    if swap_pressed { s.cam.side = 0.0 - s.cam.side }
-    let side_step = dt / SIDE_TIME
-    s.cam.side_t = clampf(s.cam.side, s.cam.side_t - side_step, s.cam.side_t + side_step)
-
-    // The smoothed sprint kick is whatever the last FOV had on top of the aim FOV.
-    let climbing = climb_active(s)
-    let kick = clampf(s.cam.fov - aim_fov(s.cam.aim_t), 0.0, SPRINT_FOV)
-    let step = dt / AIM_TIME
-    let goal: f32 = if input.aim && !climbing { 1.0 } else { 0.0 }
-    s.cam.aim_t = clampf(goal, s.cam.aim_t - step, s.cam.aim_t + step)
-    let t = std.f32.smoothstep(0.0, 1.0, s.cam.aim_t)
-    let running = !climbing && sprinting(input) && s.player.speed > WALK_SPEED + 0.3
-    let kick_goal: f32 = if running { SPRINT_FOV } else { 0.0 }
-    s.cam.fov = aim_fov(s.cam.aim_t) + approach(kick, kick_goal, 8.0, dt)
-
-    let yaw = s.cam.yaw + s.cam.recoil_yaw
-    let pitch = s.cam.pitch + s.cam.recoil_pitch
-    s.cam.forward = forward_of(yaw, pitch)
-    s.cam.right = right_of(yaw)
-    s.cam.up = cross(s.cam.right, s.cam.forward)
-
-    let pivot = pivot_of(s.player)
-    let shoulder = add(
-        scale(s.cam.right, lerpf(0.75, 0.72, t) * s.cam.side_t),
-        scale(s.cam.up, lerpf(0.25, 0.2, t)),
-    )
-    let desired = sub(add(pivot, shoulder), scale(s.cam.forward, lerpf(3.3, 2.1, t)))
-    s.cam.pos = unobstructed(s.solids, pivot, desired)
 }
