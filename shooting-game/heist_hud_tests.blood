@@ -155,7 +155,7 @@ test "busy heist frame with all guards and both waves stays under the host limit
     assert s.heist.phase == HEIST_ESCAPE
     assert s.heist.alarm
     assert s.heist.wave == HEIST_MAX_WAVES
-    assert s.bots.len() == 4 + 2 * HEIST_WAVE_SIZE.to_u64()
+    assert s.bots.len() == HEIST_GUARD_COUNT.to_u64() + 2 * HEIST_WAVE_SIZE.to_u64()
     for i in 0..s.bots.len() {
         assert s.bots[i].alive
         assert s.bots[i].hp > 0

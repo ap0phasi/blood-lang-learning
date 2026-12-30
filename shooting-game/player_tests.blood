@@ -96,6 +96,23 @@ test "player is stopped by a crate" {
     assert near(s.player.speed, 0.0)
 }
 
+test "player slips through a doorway instead of sticking on a jamb" {
+    let s = new_state()
+    s.solids.clear()
+    s.targets.clear()
+    // Two wall segments with a 1.0 m doorway between x = -0.5 and x = 0.5.
+    s.solids.push(Solid { min: v3(-5.0, 0.0, -0.4), max: v3(-0.5, 3.0, 0.0), color: v3(0.5, 0.5, 0.5) })
+    s.solids.push(Solid { min: v3(0.5, 0.0, -0.4), max: v3(5.0, 3.0, 0.0), color: v3(0.5, 0.5, 0.5) })
+    s.player.pos = v3(0.40, 0.0, 0.45)
+    s.cam.yaw = 0.0
+    s.player.body_yaw = 0.0
+    let input = idle()
+    input.move_z = 1.0
+    advance(mut s, input, 90)
+    assert s.player.pos.z < -0.6
+    assert s.player.pos.x > -0.2 && s.player.pos.x < 0.2
+}
+
 test "jump returns to ground" {
     let s = new_state()
     let input = idle()

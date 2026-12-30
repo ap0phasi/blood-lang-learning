@@ -70,7 +70,7 @@ priv fn hr_handle_ok(h: u64) -> bool {
     ok ?? false
 }
 
-test "g_new_mode starts Heist with four guards and g_free releases" {
+test "g_new_mode starts Heist with eight guards and g_free releases" {
     let h = g_new_mode(MODE_HEIST)
     assert h != 0
     assert hr_handle_ok(h)
@@ -144,7 +144,7 @@ test "start_heist sets start state and time score formula" {
     assert !s.weapon.trigger_was
     assert !s.weapon.queued
     assert s.weapon.hit_zone == ZONE_BODY
-    assert s.bots.len() == 4
+    assert s.bots.len() == heist_guard_count()
     for i in 0..s.bots.len() {
         let b = s.bots[i]
         let route = heist_guard_patrol(i)
@@ -226,7 +226,7 @@ test "vault loot starts the alarm, fills three bags and schedules two waves" {
     assert wave2_elapsed > 7.4 && wave2_elapsed < 7.7
     assert s.heist.wave == 2
     assert hr_reinforce_count(s) == 8
-    assert s.bots.len() == 4 + 8
+    assert s.bots.len() == heist_guard_count() + 8
     assert s.score == heist_time_score(s.heist.elapsed)
     assert s.score < score_early
 }
@@ -395,7 +395,7 @@ test "start_heist resets leftover PvE and range state" {
     assert r.weapon.kind == RIFLE
     assert r.solids.len() == heist_solids().len()
     assert r.ladders.len() == heist_ladders().len()
-    assert r.bots.len() == 4
+    assert r.bots.len() == heist_guard_count()
 
     let s = new_state()
     start_pve(mut s)
@@ -519,7 +519,7 @@ test "start_heist resets leftover PvE and range state" {
     assert !s.weapon.trigger_was
     assert !s.weapon.queued
     assert s.weapon.hit_zone == ZONE_BODY
-    assert s.bots.len() == 4
+    assert s.bots.len() == heist_guard_count()
     for i in 0..s.bots.len() {
         assert s.bots[i].role == HEIST_BOT_GUARD
         assert s.bots[i].kind == heist_guard_kind(i)

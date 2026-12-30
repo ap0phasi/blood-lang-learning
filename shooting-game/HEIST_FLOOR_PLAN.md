@@ -21,6 +21,26 @@ House footprint: **x `[-11, 11]`, z `[-8, 8]`** (`22 × 16 m`). Exterior walls a
 footprint, so the slab is also the ceiling and there are no holes to fall
 through.
 
+### Windows (31: 15 ground + 16 upper)
+
+Each window is a horizontal opening cut out of an exterior wall run, leaving a
+solid sill below and a lintel above:
+
+- Ground floor: wall `y 0..3.0`, opening `y 1.0..2.1` (1.0 m sill).
+- Second floor: wall `y 3.2..6.2`, opening `y 4.2..5.3` (1.0 m sill above the
+  slab).
+- Windows are open holes: nothing is rendered across them, and bullets, bot
+  sight and line of sight pass through. Only the sill and lintel are
+  colliders. The 1.0 m sills are higher than the ~0.97 m jump, so windows
+  cannot be jumped or scrambled through and are not extra ingress points.
+
+| Wall | Ground openings | Upper openings |
+|---|---|---|
+| South `z[7.6,8.0]` | `x[-9.4,-7.8]`, `[-6.2,-4.6]`, `[2.4,4.0]`, `[6.2,7.8]` | `x[-9.4,-7.8]`, `[-6.2,-4.6]`, `[-0.8,0.8]`, `[4.6,6.2]`, `[8.4,10.0]` |
+| North `z[-8.0,-7.6]` | `x[-9.4,-7.8]`, `[-6.0,-4.4]`, `[3.4,5.0]`, `[7.2,8.8]` | `x[-9.4,-7.8]`, `[-5.8,-4.2]` (left of ladder B); `[4.2,5.8]`, `[7.6,9.2]` (right of ladder B) |
+| West `x[-11.0,-10.6]` | `z[-6.4,-4.8]`, `[-3.8,-2.2]`, `[5.2,6.8]` | `z[-6.4,-4.8]`, `[-1.6,-0.2]`, `[2.4,4.0]` |
+| East `x[10.6,11.0]` | `z[-6.9,-5.3]`, `[-2.8,-1.2]`, `[0.8,2.4]`, `[4.4,6.0]` | `z[-6.6,-5.0]`, `[-4.2,-2.6]` (left of ladder C); `[0.6,2.2]`, `[4.6,6.2]` (right of ladder C) |
+
 ## 2. Site plan (2D, north at top)
 
 ```
@@ -29,9 +49,11 @@ through.
    z=-30 +---------------------------------------+
          |  [perimeter wall 4 m, not climbable]  |
          |                                       |
-         |     [container]                       |
-         |     (-28..-25, -13..-7.5)             |
-         |                                       |
+         |  [container]   [shed C]     [shed D]  |
+         |  (-28..-25,    (-10.5..-5.5, (12.5..  |
+         |   -13..-7.5)    -18..-13.2)   17.5,   |
+         |                              -16.5..  |
+         |                              -11.5)   |
    z=-8  |       +-------------------------+     |
          |       |  MAIN HOUSE 22 x 16     |     |
          |       |  ground 0..3, upper 3.2  |     |
@@ -40,9 +62,12 @@ through.
          |  (-23..-19, 3..7.5)   (14.2..18.2,     |
          |                        8.4..12.4)      |
          |     [car]                              |
-         |  (-7.5..-3.5, 15..16.9)      [VAN]    |
-         |  S (start)                   (extract)|
-         |  (-23.5, 25.5)               (20, 24)  |
+         |  (-7.5..-3.5, 15..16.9) [truck]       |
+         |                         (14.5..19.1,   |
+         |                          15.8..19.0)   |
+         |                          [VAN]        |
+         |  S (start)              (extract)     |
+         |  (-23.5, 25.5)         (20, 24)       |
    z=30  +---------------------------------------+
                          S (+Z)
 ```
@@ -54,6 +79,9 @@ through.
 | Perimeter wall | `±29.4..±30` all sides | `4.0` | Arena edge; too tall to scramble |
 | Shed A (west) | `-23.0 .. -19.0`, `3.0 .. 7.5` | `2.4` | Scramble-on roof; vent box `-21.4..-20.6, 4.2..5.0`, y `2.4..3.2` |
 | Shed B (east) | `14.2 .. 18.2`, `8.4 .. 12.4` | `2.4` | Scramble-on roof; vent box `15.8..16.8, 9.4..10.4`, y `2.4..3.1` |
+| Shed C (north-west workshop) | `-10.5 .. -5.5`, `-18.0 .. -13.2` | `2.4` | Scramble-on roof; vent box `-9.0..-8.0, -16.8..-15.8`, y `2.4..3.1` |
+| Shed D (north-east garage) | `12.5 .. 17.5`, `-16.5 .. -11.5` | `2.5` | Scramble-on roof; vent box `14.0..15.0, -14.5..-13.5`, y `2.5..3.2` |
+| Box truck / trailer | `14.5 .. 19.1`, `15.8 .. 19.0` | `2.4` | Scramble-on roof east of the x=13 route; roof AC box `16.0..17.0, 16.8..17.6`, y `2.4..3.0` |
 | Parked car | `-7.5 .. -3.5`, `15.0 .. 16.9` | `1.35` | Front-yard cover |
 | Shipping container | `-28.2 .. -24.8`, `-13.0 .. -7.5` | `2.5` | West-yard cover, below ladder A |
 | Getaway van | `22.6 .. 25.4`, `21.8 .. 26.2` | `2.0` | Extraction landmark |
@@ -64,19 +92,30 @@ through.
 Player insertion: **`(-23.5, 0, 25.5)`**, facing the house.
 Extraction zone: **`(20.0, 0, 24.0)`**, horizontal radius `2.3`, on foot.
 
-### Outside patrol routes (pre-alarm)
+### Outside patrol routes (pre-alarm, 3 guards)
 
-| Guard | Weapon | Point A | Point B | Notes |
-|---|---|---|---|---|
-| Front yard | Rifle | `(2.5, 0, 19.5)` | `(9.5, 0, 19.5)` | South of the front hedges |
-| West yard | Pistol | `(-16.5, 0, 0.0)` | `(-16.5, 0, 10.0)` | Between house and shed A |
-| East yard | Shotgun | `(13.0, 0, 5.0)` | `(13.0, 0, 13.0)` | Between house and shed B |
-| Ground hall | Rifle | `(-0.3, 0, -2.5)` | `(0.3, 0, 5.5)` | Inside the central hall |
+| Guard | Index | Weapon | Point A | Point B | Notes |
+|---|---|---|---|---|---|
+| Front yard | 0 | Rifle | `(2.5, 0, 19.5)` | `(9.5, 0, 19.5)` | South of the front hedges |
+| West yard | 1 | Pistol | `(-16.5, 0, 0.0)` | `(-16.5, 0, 10.0)` | Between house and shed A |
+| East yard | 2 | Shotgun | `(13.0, 0, 5.0)` | `(13.0, 0, 13.0)` | Between house and shed B |
 
-Guards patrol at walking pace and pause briefly at each end. They alert on
-seeing the player (line of sight within `12 m`; `8 m` if crouched), when hurt,
-or when the vault alarm starts. Once alerted they chase, strafe and fire using
-the existing bot weapon rules.
+### Indoor ground-floor patrol routes (pre-alarm, 5 guards)
+
+| Guard | Index | Weapon | Point A | Point B | Notes |
+|---|---|---|---|---|---|
+| Ground hall | 3 | Rifle | `(-0.3, 0, -2.5)` | `(0.3, 0, 5.5)` | Central hall |
+| NW archive | 4 | Rifle | `(-4.8, 0, -1.25)` | `(-2.0, 0, -1.25)` | Clear lane south of the racks |
+| SW living | 5 | Pistol | `(-5.4, 0, 0.3)` | `(-5.4, 0, 6.0)` | Clear lane between bookshelf and sofa |
+| SE kitchen | 6 | Shotgun | `(2.4, 0, 1.1)` | `(8.0, 0, 1.1)` | South of the island |
+| NE dining | 7 | Rifle | `(3.4, 0, -7.0)` | `(3.4, 0, -1.2)` | Clear lane east of the cupboard |
+
+All eight guards (3 outside, 5 inside) patrol at walking pace and pause
+briefly at each end. They alert on seeing the player (line of sight within
+`12 m`; `8 m` if crouched), when hurt, when the vault alarm starts, or when a
+player shot passes within `2.5 m` of them while they are still patrolling —
+even a clean miss alerts that guard immediately. Once alerted they chase,
+strafe and fire using the existing bot weapon rules.
 
 ### Reinforcement spawn line (south street, `z = 28`)
 
@@ -114,7 +153,8 @@ Room blocks (clear inside faces):
 | NE dining | `1.4 .. 10.6`, `-7.6 .. -0.8` | Hall door `z[-5.8,-4.6]`; cross door `x[7.6,8.6]`; east outside door `z[-5.0,-3.2]` |
 | SE kitchen | `1.4 .. 10.6`, `-0.5 .. 7.6` | Hall door `z[0.8,2.2]`; cross door `x[7.6,8.6]` |
 
-Exterior ground-wall segments (full height `0 .. 3.0`):
+Exterior ground-wall runs (wall extents `0 .. 3.0`; cut by the ground windows
+in §1 into full-height pieces, sills and lintels):
 
 - South `z[7.6,8.0]`: `x[-11,-0.9]`, `x[0.9,11]`
 - North `z[-8.0,-7.6]`: `x[-11,-1.0]`, `x[1.0,11]`
@@ -186,7 +226,8 @@ South rooms: SW bedroom clear `x[-10.6,-1.4], z[0.5,7.6]`; SE lounge clear
 (`2.2 m` wide, with two staggered crates: the first hugs the west side and the
 second the east side, forcing a `1.3 m` slalom through the corridor).
 
-Exterior upper-wall segments (full height `3.2 .. 6.2`):
+Exterior upper-wall runs (wall extents `3.2 .. 6.2`; cut by the upper windows
+in §1 into full-height pieces, sills and lintels):
 
 - South `z[7.6,8.0]`: full `x[-11,11]`
 - North `z[-8.0,-7.6]`: `x[-11,0.0]`, `x[2.0,11]` (opening for ladder B)
@@ -279,10 +320,10 @@ task starts.
 
 | Task | Owner | Scope | Plan checks before handing off |
 |---|---|---|---|
-| D1 — Site and exterior | Map designer | Perimeter, sheds, van, car, container, hedges, yard cover, ladder A/B/C bases | Shed footprints/heights match §2; each shed top is `≤ 2.6 m` above ground and free of blocking overhead solids; no asset overlaps another; start and extraction circles are clear |
-| D2 — Ground floor | Map designer | Exterior shell y `0..3`, partitions, ground cover, 4 ground doors | Every room is reachable from the front and back doors via the 1 m grid clearance check; all door gaps ≥ `1.2 m`; no cover blocks a hall or door lane; all solids touch/nest without overlapping |
-| D3 — Second floor | Map designer | Slab, outer walls y `3.2..6.2`, roof, partitions, vault, cover, ladder openings | Each ladder landing is supported at `y=3.2`, has standing room and a route to the vault point; all rooms reachable; no cover blocks any door; overlap check passes; roof blocks overhead space |
+| D1 — Site and exterior | Map designer | Perimeter, sheds A/B/C/D, box truck, van, car, container, hedges, yard cover, vent/AC boxes, ladder A/B/C bases | Shed and truck footprints/heights match §2; each roof (sheds A–D and the truck) is `≤ 2.6 m` above ground and free of blocking overhead solids, with clear standing room beside its vent/AC; no asset overlaps another; start and extraction circles are clear |
+| D2 — Ground floor | Map designer | Exterior shell y `0..3` with 15 window openings, partitions, ground cover, 4 ground doors, 5 indoor patrol routes | Every room is reachable from the front and back doors via the 1 m grid clearance check; all five indoor patrol routes (hall, NW, SW, SE, NE) are clear for a 0.35 m body; all door gaps ≥ `1.2 m`; no cover blocks a hall or door lane; ground window openings match §1 and their sills are not climbable; all solids touch/nest without overlapping |
+| D3 — Second floor | Map designer | Slab, outer walls y `3.2..6.2` with 16 window openings, roof, partitions, vault, cover, ladder openings | Each ladder landing is supported at `y=3.2`, has standing room and a route to the vault point; all rooms reachable; no cover blocks any door; upper window openings match §1 (clear of ladder gaps and partitions); overlap check passes; roof blocks overhead space |
 | D4 — Rules and loop | Gameplay engineer | `Heist` state, loot, alarm, waves, extraction, score, no-revive death | Start/finish points match §1–§2; loot radius and bag time match §4–§5; wave counts and delays match §5; score formula matches §5 |
-| D5 — Patrol / reinforcement AI | Gameplay engineer | Patrol, vision alert, alarm alert, no respawn, wave spawn line | Patrol endpoints match §2 and every route is clear on the plan; alert radii and wave spawn line match §2; dead heist bots never respawn |
+| D5 — Patrol / reinforcement AI | Gameplay engineer | Patrol, vision alert, near-miss alert within `2.5 m`, alarm alert, no respawn, wave spawn line | All 8 patrol endpoints (3 outside + 5 indoor) match §2 and every route is clear on the plan; alert radii, near-miss radius and wave spawn line match §2; dead heist bots never respawn |
 | D6 — HUD / shell | UI engineer | Timer, bags, alarm, objective marker, end overlay, Heist mode button and `?mode=heist` | HUD states map one-to-one to the loop states in §5; Heist button/query starts mode `2`; end overlay reports win vs fail |
 | D7 — Regression and docs | Verifier | Heist tests, range/PvE regression, full suite, README, `play.html` rebuild | All tests pass; render stays under 30,000 vertices with all guards and both waves alive; headless browser shows all three mode buttons and the heist start frame |

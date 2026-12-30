@@ -65,7 +65,7 @@ test "heist guards patrol their routes without seeing a distant player" {
         if (s.events & EV_BOT_SHOT) != 0 { shot = true }
     }
     assert !shot
-    assert s.bots.len() == 4
+    assert s.bots.len() == 8
     for i in 0..s.bots.len() {
         let b = s.bots[i]
         let route = heist_guard_patrol(i)
@@ -112,19 +112,17 @@ test "heist alarm alerts every guard and they start chasing" {
     start_heist(mut s)
     s.player.invuln_t = 1000.0
     s.heist.alarm = true
-    let p0 = s.bots[0].pos
-    let p1 = s.bots[1].pos
-    let p2 = s.bots[2].pos
-    let p3 = s.bots[3].pos
-    step_heist(mut s, hai_input())
-    assert s.bots.len() == 4
+    let before: Vec<V3> = []
     for b in s.bots {
-        assert b.alert
+        before.push(b.pos)
     }
-    let moved = length(sub(s.bots[0].pos, p0)) > 0.0005
-        || length(sub(s.bots[1].pos, p1)) > 0.0005
-        || length(sub(s.bots[2].pos, p2)) > 0.0005
-        || length(sub(s.bots[3].pos, p3)) > 0.0005
+    step_heist(mut s, hai_input())
+    assert s.bots.len() == 8
+    let moved = false
+    for i in 0..s.bots.len() {
+        assert s.bots[i].alert
+        if length(sub(s.bots[i].pos, before[i])) > 0.0005 { moved = true }
+    }
     assert moved
 }
 
@@ -178,13 +176,14 @@ test "dead heist guards and reinforcements never respawn" {
     }
     assert s.heist.phase == HEIST_INFILTRATE
     assert s.heist.wave == 0
-    assert s.bots.len() == 4
+    assert s.bots.len() == 8
     assert !s.bots[0].alive
     assert s.bots[0].id == 0
     assert s.bots[0].role == HEIST_BOT_GUARD
     assert s.bots[0].respawn_t == 0.0
     assert s.bots[0].down_t == 0.0
     assert s.bots[1].alive && s.bots[2].alive && s.bots[3].alive
+    assert s.bots[4].alive && s.bots[5].alive && s.bots[6].alive && s.bots[7].alive
 
     // One reinforcement wave; kill one reinforcement and run 5 s.
     let w = new_state()
@@ -195,21 +194,21 @@ test "dead heist guards and reinforcements never respawn" {
     w.heist.wave_t = 0.0
     step_heist(mut w, input)
     assert w.heist.wave == 1
-    assert w.bots.len() == 8
+    assert w.bots.len() == 12
     assert hai_reinforce_count(w) == 4
-    hurt_bot(mut w, 4, ZONE_HEAD)
-    assert !w.bots[4].alive
-    assert w.bots[4].respawn_t == 0.0
-    assert w.bots[4].role == HEIST_BOT_REINFORCE
+    hurt_bot(mut w, 8, ZONE_HEAD)
+    assert !w.bots[8].alive
+    assert w.bots[8].respawn_t == 0.0
+    assert w.bots[8].role == HEIST_BOT_REINFORCE
     for _ in 0..300 {
         step_heist(mut w, input)
     }
     assert w.heist.wave == 1
-    assert w.bots.len() == 8
+    assert w.bots.len() == 12
     assert hai_reinforce_count(w) == 4
-    assert !w.bots[4].alive
-    assert w.bots[4].respawn_t == 0.0
-    assert w.bots[4].down_t == 0.0
+    assert !w.bots[8].alive
+    assert w.bots[8].respawn_t == 0.0
+    assert w.bots[8].down_t == 0.0
 }
 
 test "heist reinforcement waves spawn alerted and chase from the south street" {
@@ -226,10 +225,10 @@ test "heist reinforcement waves spawn alerted and chase from the south street" {
     assert s.heist.alarm
     assert s.heist.phase == HEIST_LOOTING
     assert s.heist.wave == 1
-    assert s.bots.len() == 8
+    assert s.bots.len() == 12
     assert hai_reinforce_count(s) == 4
     let moved = false
-    for i in 4..8 {
+    for i in 8..12 {
         let b = s.bots[i]
         assert b.role == HEIST_BOT_REINFORCE
         assert b.alive
@@ -247,7 +246,7 @@ test "heist reinforcement waves spawn alerted and chase from the south street" {
         }
     }
     assert wave2
-    assert s.bots.len() == 12
+    assert s.bots.len() == 16
     assert hai_reinforce_count(s) == 8
     for b in s.bots {
         assert b.alive
@@ -267,4 +266,74 @@ test "PvE bots still respawn after being killed" {
     assert s.bots.len() == BOT_COUNT
     assert s.bots[0].alive
     assert s.bots[0].hp == FIGHTER_HP
+}
+
+test "a missed shot passing close to a patrolling guard alerts it to chase" {
+    let s = new_state()
+    start_heist(mut s)
+    s.bots.clear()
+    // The south perimeter wall would clamp the camera off the shoulder line;
+    // clear solids so the yaw=0 shot runs ~0.7 m right of the near guard.
+    s.solids.clear()
+    s.player.pos = v3(0.0, 0.0, 29.0)
+    s.player.invuln_t = 1000.0
+    s.cam.yaw = 0.0
+    s.cam.pitch = 0.0
+    s.player.body_yaw = 0.0
+    s.cam.side = 1.0
+    s.cam.side_t = 1.0
+    let near = v3(0.0, 0.0, 14.5)
+    let far = v3(-8.0, 0.0, 14.5)
+    s.bots.push(make_heist_bot(0, RIFLE, near, HEIST_BOT_GUARD, near, near, false))
+    s.bots.push(make_heist_bot(1, RIFLE, far, HEIST_BOT_GUARD, far, far, false))
+    let input = hai_input()
+    input.fire = true
+    step_heist(mut s, input)
+    assert (s.events & EV_SHOT) != 0
+    assert s.bots[0].hp == FIGHTER_HP
+    assert s.bots[0].alert
+    assert !s.bots[1].alert
+    assert s.bots[1].hp == FIGHTER_HP
+    let d0 = length(sub(s.bots[0].pos, s.player.pos))
+    input.fire = false
+    for _ in 0..12 {
+        step_heist(mut s, input)
+    }
+    assert s.bots[0].alert
+    let d1 = length(sub(s.bots[0].pos, s.player.pos))
+    assert d1 < d0 - 0.1
+    assert !s.bots[1].alert
+    assert s.bots[1].hp == FIGHTER_HP
+}
+
+test "near-miss boundary radius and non-heist modes" {
+    // 2.4 m from the guard's chest alerts it; 2.6 m does not.
+    let hit = new_state()
+    start_heist(mut hit)
+    hit.bots.clear()
+    let p = v3(0.0, 0.0, 10.0)
+    hit.bots.push(make_heist_bot(0, RIFLE, p, HEIST_BOT_GUARD, p, p, false))
+    heist_near_miss(mut hit, v3(-5.0, 1.2, 12.4), v3(5.0, 1.2, 12.4))
+    assert hit.bots[0].alert
+    assert hit.bots[0].hp == FIGHTER_HP
+
+    let miss = new_state()
+    start_heist(mut miss)
+    miss.bots.clear()
+    miss.bots.push(make_heist_bot(0, RIFLE, p, HEIST_BOT_GUARD, p, p, false))
+    heist_near_miss(mut miss, v3(-5.0, 1.2, 12.6), v3(5.0, 1.2, 12.6))
+    assert !miss.bots[0].alert
+
+    // Range and PvE states are no-ops for near-miss awareness.
+    let range = new_state()
+    range.bots.push(make_heist_bot(0, RIFLE, p, HEIST_BOT_GUARD, p, p, false))
+    heist_near_miss(mut range, v3(-5.0, 1.2, 10.0), v3(5.0, 1.2, 10.0))
+    assert !range.bots[0].alert
+
+    let pve = new_state()
+    start_pve(mut pve)
+    pve.bots.clear()
+    pve.bots.push(make_heist_bot(0, RIFLE, p, HEIST_BOT_GUARD, p, p, false))
+    heist_near_miss(mut pve, v3(-5.0, 1.2, 10.0), v3(5.0, 1.2, 10.0))
+    assert !pve.bots[0].alert
 }

@@ -40,12 +40,13 @@ pub const HEIST_SCORE_BASE: u32 = 50_000
 pub const HEIST_SCORE_PER_SEC: u32 = 500
 pub const HEIST_DETECT_RADIUS: f32 = 12.0
 pub const HEIST_CROUCH_DETECT_RADIUS: f32 = 8.0
+pub const HEIST_NEAR_MISS_RADIUS: f32 = 2.5
 pub const HEIST_PATROL_SPEED: f32 = 1.35
 pub const HEIST_ALERT_SPEED: f32 = 2.6
 pub const HEIST_BOT_PVE: u32 = 0
 pub const HEIST_BOT_GUARD: u32 = 1
 pub const HEIST_BOT_REINFORCE: u32 = 2
-pub const HEIST_GUARD_COUNT: u32 = 4
+pub const HEIST_GUARD_COUNT: u32 = 8
 
 pub const ZONE_HEAD: u32 = 0
 pub const ZONE_BODY: u32 = 1

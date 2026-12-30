@@ -12,7 +12,7 @@ Three ways to play from the start screen:
 
 - **Shooting Range** — target practice with boards and orbs, three weapons, ledges, scramble mantles and a ladder test course.
 - **PvE Arena** — a respawning fight against three weapon-carrying bots, with per-zone damage, hit stun, health pips, kills/deaths tracking and respawns. Headshots kill in one, body shots in four, limb shots in six — for you and the bots alike.
-- **Heist** — infiltrate a two-storey house with seven ingress points, fill three bags in the upstairs vault, and escape to the van before the clock (and the reinforcements) catch up. Patrolling guards, climbable sheds, time-based scoring and no revives.
+- **Heist** — infiltrate a windowed two-storey house with seven ingress points, fill three bags in the upstairs vault, and escape to the van before the clock (and the reinforcements) catch up. Eight patrolling guards including five indoors, four climbable sheds and a box truck for vantage points, shot-aware aggro, time-based scoring and no revives.
 
 The game includes mouse-and-keyboard controls (WASD, sprint, crouch, jump, shoulder swap, aim, three weapons with distinct feel and recoil, reload), procedural WebGL rendering, and synthesized sound — all driven from `.blood` source files.
 

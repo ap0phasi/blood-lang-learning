@@ -13,6 +13,30 @@ pub fn make_heist_bot(id: u32, kind: u32, pos: V3, role: u32, a: V3, b: V3, aler
     bot
 }
 
+/// Distance from a point to the 3D line segment `a..b`.
+priv fn heist_point_segment_dist(p: V3, a: V3, b: V3) -> f32 {
+    let ab = sub(b, a)
+    let len2 = dot(ab, ab)
+    if len2 < 0.00000001 { return length(sub(p, a)) }
+    let t = clampf(dot(sub(p, a), ab) / len2, 0.0, 1.0)
+    length(sub(p, add(a, scale(ab, t))))
+}
+
+/// Alerts every living, patrolling Heist guard whose chest lies within
+/// HEIST_NEAR_MISS_RADIUS of the shot segment `a..b`. Harmless outside Heist.
+pub fn heist_near_miss(mut s: State, a: V3, b: V3) {
+    if s.mode != MODE_HEIST { return }
+    for i in 0..s.bots.len() {
+        let bot = s.bots[i]
+        if !bot.alive || bot.alert || bot.role != HEIST_BOT_GUARD { continue }
+        let chest = add(bot.pos, v3(0.0, 1.2, 0.0))
+        if heist_point_segment_dist(chest, a, b) <= HEIST_NEAR_MISS_RADIUS {
+            bot.alert = true
+            s.bots[i] = bot
+        }
+    }
+}
+
 pub fn start_heist(mut s: State) {
     s.mode = MODE_HEIST
     s.solids = heist_solids()

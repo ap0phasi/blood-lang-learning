@@ -49,44 +49,59 @@ pub fn update_look(mut s: State, input: Input) {
     s.cam.pitch = clampf(s.cam.pitch - input.mouse_dy * sens, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
 }
 
-/// Half-width along one axis of the body circle's overlap with a box, given
-/// its offset on the other axis; 0 when they cannot touch.
-priv fn reach(c: f32, lo: f32, hi: f32) -> f32 {
-    let d = c - clampf(c, lo, hi)
-    let sq = BODY_RADIUS * BODY_RADIUS - d * d
-    if sq > 0.0 { std.f32.sqrt(sq) } else { 0.0 }
-}
-
 priv fn blocks_height(solid: Solid, y: f32, height: f32) -> bool {
     y < solid.max.y - 0.01 && y + height > solid.min.y
 }
 
-/// New X after moving by `dx`, stopped at any solid in the way.
-priv fn slide_x(solids: Vec<Solid>, p: V3, dx: f32, height: f32) -> f32 {
-    let x = p.x + dx
-    for b in solids {
-        if !blocks_height(b, p.y, height) { continue }
-        let r = reach(p.z, b.min.z, b.max.z)
-        if r > 0.0 && x > b.min.x - r && x < b.max.x + r {
-            if dx > 0.0 { x = std.f32.max(p.x, b.min.x - r) }
-            if dx < 0.0 { x = std.f32.min(p.x, b.max.x + r) }
+/// Moves the body circle by `vel * dt` and pushes it out of every blocking
+/// solid along the contact normal, iterating so corners and doorways slide
+/// cleanly instead of clamping both axes to the same point.
+priv fn move_body(solids: Vec<Solid>, p: V3, vel: V3, dt: f32, height: f32) -> V3 {
+    let lo = BODY_RADIUS - ARENA
+    let hi = ARENA - BODY_RADIUS
+    let x = clampf(p.x + vel.x * dt, lo, hi)
+    let z = clampf(p.z + vel.z * dt, lo, hi)
+    for _ in 0..4 {
+        let overlapped = false
+        for i in 0..solids.len() {
+            let b = solids[i]
+            if !blocks_height(b, p.y, height) { continue }
+            let cx = clampf(x, b.min.x, b.max.x)
+            let cz = clampf(z, b.min.z, b.max.z)
+            let ox = x - cx
+            let oz = z - cz
+            let d2 = ox * ox + oz * oz
+            if d2 < BODY_RADIUS * BODY_RADIUS {
+                overlapped = true
+                if d2 > 0.00000001 {
+                    let d = std.f32.sqrt(d2)
+                    let k = (BODY_RADIUS - d) / d
+                    x += ox * k
+                    z += oz * k
+                } else {
+                    // Centre is on or inside the box: leave via the nearest face.
+                    let left = x - b.min.x
+                    let right = b.max.x - x
+                    let low = z - b.min.z
+                    let high = b.max.z - z
+                    let nearest = std.f32.min(std.f32.min(left, right), std.f32.min(low, high))
+                    if nearest == left {
+                        x = b.min.x - BODY_RADIUS
+                    } else if nearest == right {
+                        x = b.max.x + BODY_RADIUS
+                    } else if nearest == low {
+                        z = b.min.z - BODY_RADIUS
+                    } else {
+                        z = b.max.z + BODY_RADIUS
+                    }
+                }
+            }
+            x = clampf(x, lo, hi)
+            z = clampf(z, lo, hi)
         }
+        if !overlapped { break }
     }
-    clampf(x, BODY_RADIUS - ARENA, ARENA - BODY_RADIUS)
-}
-
-/// New Z after moving by `dz`, stopped at any solid in the way.
-priv fn slide_z(solids: Vec<Solid>, p: V3, dz: f32, height: f32) -> f32 {
-    let z = p.z + dz
-    for b in solids {
-        if !blocks_height(b, p.y, height) { continue }
-        let r = reach(p.x, b.min.x, b.max.x)
-        if r > 0.0 && z > b.min.z - r && z < b.max.z + r {
-            if dz > 0.0 { z = std.f32.max(p.z, b.min.z - r) }
-            if dz < 0.0 { z = std.f32.min(p.z, b.max.z + r) }
-        }
-    }
-    clampf(z, BODY_RADIUS - ARENA, ARENA - BODY_RADIUS)
+    v3(x, p.y, z)
 }
 
 /// False when a solid sits directly overhead and would block standing up.
@@ -185,9 +200,7 @@ pub fn update_player(mut s: State, input: Input) {
 
     let height: f32 = if s.player.crouched { CROUCH_HEIGHT } else { BODY_HEIGHT }
     let old = s.player.pos
-    let next = old
-    next.x = slide_x(s.solids, next, s.player.vel.x * dt, height)
-    next.z = slide_z(s.solids, next, s.player.vel.z * dt, height)
+    let next = move_body(s.solids, old, s.player.vel, dt, height)
 
     if jump_ok {
         s.player.vel_y = JUMP_SPEED

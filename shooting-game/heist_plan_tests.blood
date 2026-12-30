@@ -385,3 +385,100 @@ test "both shed roofs can be scrambled onto with the real jump input" {
     assert b.player.pos.z > 10.4
     assert hp_standing_clear(solids, b.player.pos, 0.35, 1.8)
 }
+
+test "sheds C/D and the box truck can be scrambled onto with the real jump input" {
+    let solids = heist_solids()
+
+    // Shed C (x[-10.5,-5.5], z[-18.0,-13.2]), vent x[-9,-8] z[-16.8,-15.8].
+    // Start just south of the shed at x=-7.0, clear of the vent lane.
+    let c = hp_fresh()
+    c.player.pos = v3(-7.0, 0.0, -12.70)
+    c.player.vel = v3(0.0, 0.0, 0.0)
+    c.player.vel_y = 0.0
+    c.player.speed = 0.0
+    c.player.on_ground = true
+    c.cam.yaw = 0.0
+    c.player.body_yaw = 0.0
+    c.climb = climb_idle()
+    let input_c = hp_input()
+    input_c.move_z = 1.0
+    input_c.jump = true
+    step_heist(mut c, input_c)
+    assert c.climb.mode == CLIMB_SCRAMBLE
+    input_c.jump = false
+    let frames_c: u64 = 0
+    while c.climb.mode == CLIMB_SCRAMBLE && frames_c < 120 {
+        step_heist(mut c, input_c)
+        frames_c += 1
+    }
+    assert frames_c < 120
+    assert c.climb.mode == CLIMB_NONE
+    assert c.player.on_ground
+    assert hp_near(c.player.pos.y, 2.4)
+    assert std.f32.abs(c.player.pos.x - (0.0 - 7.0)) < 0.002
+    assert c.player.pos.z >= -18.0 && c.player.pos.z <= -13.2
+    assert c.player.pos.z > -15.8
+    assert hp_standing_clear(solids, c.player.pos, 0.35, 1.8)
+
+    // Shed D (x[12.5,17.5], z[-16.5,-11.5]), vent x[14,15] z[-14.5,-13.5].
+    // Start just south of the shed at x=15.5, clear of the vent lane.
+    let d = hp_fresh()
+    d.player.pos = v3(15.5, 0.0, -11.00)
+    d.player.vel = v3(0.0, 0.0, 0.0)
+    d.player.vel_y = 0.0
+    d.player.speed = 0.0
+    d.player.on_ground = true
+    d.cam.yaw = 0.0
+    d.player.body_yaw = 0.0
+    d.climb = climb_idle()
+    let input_d = hp_input()
+    input_d.move_z = 1.0
+    input_d.jump = true
+    step_heist(mut d, input_d)
+    assert d.climb.mode == CLIMB_SCRAMBLE
+    input_d.jump = false
+    let frames_d: u64 = 0
+    while d.climb.mode == CLIMB_SCRAMBLE && frames_d < 120 {
+        step_heist(mut d, input_d)
+        frames_d += 1
+    }
+    assert frames_d < 120
+    assert d.climb.mode == CLIMB_NONE
+    assert d.player.on_ground
+    assert hp_near(d.player.pos.y, 2.5)
+    assert std.f32.abs(d.player.pos.x - 15.5) < 0.002
+    assert d.player.pos.z >= -16.5 && d.player.pos.z <= -11.5
+    assert d.player.pos.z > -13.5
+    assert hp_standing_clear(solids, d.player.pos, 0.35, 1.8)
+
+    // Box truck (x[14.5,19.1], z[15.8,19.0]), AC x[16,17] z[16.8,17.6].
+    // Start just south of the truck at x=17.3, clear of the AC lane.
+    let t = hp_fresh()
+    t.player.pos = v3(17.3, 0.0, 19.50)
+    t.player.vel = v3(0.0, 0.0, 0.0)
+    t.player.vel_y = 0.0
+    t.player.speed = 0.0
+    t.player.on_ground = true
+    t.cam.yaw = 0.0
+    t.player.body_yaw = 0.0
+    t.climb = climb_idle()
+    let input_t = hp_input()
+    input_t.move_z = 1.0
+    input_t.jump = true
+    step_heist(mut t, input_t)
+    assert t.climb.mode == CLIMB_SCRAMBLE
+    input_t.jump = false
+    let frames_t: u64 = 0
+    while t.climb.mode == CLIMB_SCRAMBLE && frames_t < 120 {
+        step_heist(mut t, input_t)
+        frames_t += 1
+    }
+    assert frames_t < 120
+    assert t.climb.mode == CLIMB_NONE
+    assert t.player.on_ground
+    assert hp_near(t.player.pos.y, 2.4)
+    assert std.f32.abs(t.player.pos.x - 17.3) < 0.002
+    assert t.player.pos.z >= 15.8 && t.player.pos.z <= 19.0
+    assert t.player.pos.z > 17.6
+    assert hp_standing_clear(solids, t.player.pos, 0.35, 1.8)
+}

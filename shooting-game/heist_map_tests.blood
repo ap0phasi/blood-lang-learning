@@ -43,9 +43,12 @@ priv fn hm_standing_clear(solids: Vec<Solid>, p: V3, radius: f32) -> bool {
     true
 }
 
-test "heist map has 99 solids and no two bodies overlap in volume" {
+test "heist map has 198 solids and no two bodies overlap in volume" {
     let solids = heist_solids()
-    assert solids.len() == 99
+    // 99 original solids + 3 pieces per window opening (one extra full wall
+    // piece plus sill and lintel) across 15 ground + 16 upper windows = 99 + 93,
+    // plus 6 boxes for sheds C/D, the truck and their roof vents/AC = 198.
+    assert solids.len() == 198
     for i in 0..solids.len() {
         let start = i + 1
         for j in start..solids.len() {
@@ -136,19 +139,131 @@ test "heist house has two stories, clear vault and clear start/extract/spawns" {
     // Slab top at 3.2 and roof top at 6.4.
     assert hm_has(solids, -11.0, 11.0, 3.0, 3.2, -8.0, 8.0)
     assert hm_has(solids, -11.0, 11.0, 6.2, 6.4, -8.0, 8.0)
-    // Upper exterior walls span 3.2..6.2.
-    assert hm_has(solids, -11.0, 11.0, 3.2, 6.2, 7.6, 8.0)
-    assert hm_has(solids, -11.0, 0.0, 3.2, 6.2, -8.0, -7.6)
-    assert hm_has(solids, 2.0, 11.0, 3.2, 6.2, -8.0, -7.6)
-    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, -7.6, 5.0)
+    // Ground exterior walls (y 0..3.0), cut into wall, sill and lintel pieces.
+    // Ground south/north along X, z[7.6,8.0], x[-11.0,-0.9].
+    assert hm_has(solids, -11.0, -9.4, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, -9.4, -7.8, 0.0, 1.0, 7.6, 8.0)
+    assert hm_has(solids, -9.4, -7.8, 2.1, 3.0, 7.6, 8.0)
+    assert hm_has(solids, -7.8, -6.2, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, -6.2, -4.6, 0.0, 1.0, 7.6, 8.0)
+    assert hm_has(solids, -6.2, -4.6, 2.1, 3.0, 7.6, 8.0)
+    assert hm_has(solids, -4.6, -0.9, 0.0, 3.0, 7.6, 8.0)
+    // Ground south/north along X, z[7.6,8.0], x[0.9,11.0].
+    assert hm_has(solids, 0.9, 2.4, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, 2.4, 4.0, 0.0, 1.0, 7.6, 8.0)
+    assert hm_has(solids, 2.4, 4.0, 2.1, 3.0, 7.6, 8.0)
+    assert hm_has(solids, 4.0, 6.2, 0.0, 3.0, 7.6, 8.0)
+    assert hm_has(solids, 6.2, 7.8, 0.0, 1.0, 7.6, 8.0)
+    assert hm_has(solids, 6.2, 7.8, 2.1, 3.0, 7.6, 8.0)
+    assert hm_has(solids, 7.8, 11.0, 0.0, 3.0, 7.6, 8.0)
+    // Ground south/north along X, z[-8.0,-7.6], x[-11.0,-1.0].
+    assert hm_has(solids, -11.0, -9.4, 0.0, 3.0, -8.0, -7.6)
+    assert hm_has(solids, -9.4, -7.8, 0.0, 1.0, -8.0, -7.6)
+    assert hm_has(solids, -9.4, -7.8, 2.1, 3.0, -8.0, -7.6)
+    assert hm_has(solids, -7.8, -6.0, 0.0, 3.0, -8.0, -7.6)
+    assert hm_has(solids, -6.0, -4.4, 0.0, 1.0, -8.0, -7.6)
+    assert hm_has(solids, -6.0, -4.4, 2.1, 3.0, -8.0, -7.6)
+    assert hm_has(solids, -4.4, -1.0, 0.0, 3.0, -8.0, -7.6)
+    // Ground south/north along X, z[-8.0,-7.6], x[1.0,11.0].
+    assert hm_has(solids, 1.0, 3.4, 0.0, 3.0, -8.0, -7.6)
+    assert hm_has(solids, 3.4, 5.0, 0.0, 1.0, -8.0, -7.6)
+    assert hm_has(solids, 3.4, 5.0, 2.1, 3.0, -8.0, -7.6)
+    assert hm_has(solids, 5.0, 7.2, 0.0, 3.0, -8.0, -7.6)
+    assert hm_has(solids, 7.2, 8.8, 0.0, 1.0, -8.0, -7.6)
+    assert hm_has(solids, 7.2, 8.8, 2.1, 3.0, -8.0, -7.6)
+    assert hm_has(solids, 8.8, 11.0, 0.0, 3.0, -8.0, -7.6)
+    // Ground west/east along Z, x[-11.0,-10.6], z[-7.6,2.4].
+    assert hm_has(solids, -11.0, -10.6, 0.0, 3.0, -7.6, -6.4)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 1.0, -6.4, -4.8)
+    assert hm_has(solids, -11.0, -10.6, 2.1, 3.0, -6.4, -4.8)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 3.0, -4.8, -3.8)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 1.0, -3.8, -2.2)
+    assert hm_has(solids, -11.0, -10.6, 2.1, 3.0, -3.8, -2.2)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 3.0, -2.2, 2.4)
+    // Ground west/east along Z, x[-11.0,-10.6], z[4.2,7.6].
+    assert hm_has(solids, -11.0, -10.6, 0.0, 3.0, 4.2, 5.2)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 1.0, 5.2, 6.8)
+    assert hm_has(solids, -11.0, -10.6, 2.1, 3.0, 5.2, 6.8)
+    assert hm_has(solids, -11.0, -10.6, 0.0, 3.0, 6.8, 7.6)
+    // Ground west/east along Z, x[10.6,11.0], z[-7.6,-5.0].
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, -7.6, -6.9)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 1.0, -6.9, -5.3)
+    assert hm_has(solids, 10.6, 11.0, 2.1, 3.0, -6.9, -5.3)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, -5.3, -5.0)
+    // Ground west/east along Z, x[10.6,11.0], z[-3.2,7.6].
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, -3.2, -2.8)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 1.0, -2.8, -1.2)
+    assert hm_has(solids, 10.6, 11.0, 2.1, 3.0, -2.8, -1.2)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, -1.2, 0.8)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 1.0, 0.8, 2.4)
+    assert hm_has(solids, 10.6, 11.0, 2.1, 3.0, 0.8, 2.4)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, 2.4, 4.4)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 1.0, 4.4, 6.0)
+    assert hm_has(solids, 10.6, 11.0, 2.1, 3.0, 4.4, 6.0)
+    assert hm_has(solids, 10.6, 11.0, 0.0, 3.0, 6.0, 7.6)
+    // Upper exterior walls (y 3.2..6.2), cut into wall, sill and lintel pieces.
+    // Upper south/north along X, z[7.6,8.0], x[-11.0,11.0].
+    assert hm_has(solids, -11.0, -9.4, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -9.4, -7.8, 3.2, 4.2, 7.6, 8.0)
+    assert hm_has(solids, -9.4, -7.8, 5.3, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -7.8, -6.2, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -6.2, -4.6, 3.2, 4.2, 7.6, 8.0)
+    assert hm_has(solids, -6.2, -4.6, 5.3, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -4.6, -0.8, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, -0.8, 0.8, 3.2, 4.2, 7.6, 8.0)
+    assert hm_has(solids, -0.8, 0.8, 5.3, 6.2, 7.6, 8.0)
+    assert hm_has(solids, 0.8, 4.6, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, 4.6, 6.2, 3.2, 4.2, 7.6, 8.0)
+    assert hm_has(solids, 4.6, 6.2, 5.3, 6.2, 7.6, 8.0)
+    assert hm_has(solids, 6.2, 8.4, 3.2, 6.2, 7.6, 8.0)
+    assert hm_has(solids, 8.4, 10.0, 3.2, 4.2, 7.6, 8.0)
+    assert hm_has(solids, 8.4, 10.0, 5.3, 6.2, 7.6, 8.0)
+    assert hm_has(solids, 10.0, 11.0, 3.2, 6.2, 7.6, 8.0)
+    // Upper south/north along X, z[-8.0,-7.6], x[-11.0,0.0].
+    assert hm_has(solids, -11.0, -9.4, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, -9.4, -7.8, 3.2, 4.2, -8.0, -7.6)
+    assert hm_has(solids, -9.4, -7.8, 5.3, 6.2, -8.0, -7.6)
+    assert hm_has(solids, -7.8, -5.8, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, -5.8, -4.2, 3.2, 4.2, -8.0, -7.6)
+    assert hm_has(solids, -5.8, -4.2, 5.3, 6.2, -8.0, -7.6)
+    assert hm_has(solids, -4.2, 0.0, 3.2, 6.2, -8.0, -7.6)
+    // Upper south/north along X, z[-8.0,-7.6], x[2.0,11.0].
+    assert hm_has(solids, 2.0, 4.2, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, 4.2, 5.8, 3.2, 4.2, -8.0, -7.6)
+    assert hm_has(solids, 4.2, 5.8, 5.3, 6.2, -8.0, -7.6)
+    assert hm_has(solids, 5.8, 7.6, 3.2, 6.2, -8.0, -7.6)
+    assert hm_has(solids, 7.6, 9.2, 3.2, 4.2, -8.0, -7.6)
+    assert hm_has(solids, 7.6, 9.2, 5.3, 6.2, -8.0, -7.6)
+    assert hm_has(solids, 9.2, 11.0, 3.2, 6.2, -8.0, -7.6)
+    // Upper west/east along Z, x[-11.0,-10.6], z[-7.6,5.0].
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, -7.6, -6.4)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 4.2, -6.4, -4.8)
+    assert hm_has(solids, -11.0, -10.6, 5.3, 6.2, -6.4, -4.8)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, -4.8, -1.6)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 4.2, -1.6, -0.2)
+    assert hm_has(solids, -11.0, -10.6, 5.3, 6.2, -1.6, -0.2)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, -0.2, 2.4)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 4.2, 2.4, 4.0)
+    assert hm_has(solids, -11.0, -10.6, 5.3, 6.2, 2.4, 4.0)
+    assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, 4.0, 5.0)
+    // Upper west/east along Z, x[-11.0,-10.6], z[7.0,7.6] (no window).
     assert hm_has(solids, -11.0, -10.6, 3.2, 6.2, 7.0, 7.6)
-    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, -7.6, -2.0)
-    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, 0.0, 7.6)
-    // Ground exterior walls span 0..3.0.
-    assert hm_has(solids, -11.0, -0.9, 0.0, 3.0, 7.6, 8.0)
-    assert hm_has(solids, 0.9, 11.0, 0.0, 3.0, 7.6, 8.0)
-    assert hm_has(solids, -11.0, -1.0, 0.0, 3.0, -8.0, -7.6)
-    assert hm_has(solids, 1.0, 11.0, 0.0, 3.0, -8.0, -7.6)
+    // Upper west/east along Z, x[10.6,11.0], z[-7.6,-2.0].
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, -7.6, -6.6)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 4.2, -6.6, -5.0)
+    assert hm_has(solids, 10.6, 11.0, 5.3, 6.2, -6.6, -5.0)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, -5.0, -4.2)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 4.2, -4.2, -2.6)
+    assert hm_has(solids, 10.6, 11.0, 5.3, 6.2, -4.2, -2.6)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, -2.6, -2.0)
+    // Upper west/east along Z, x[10.6,11.0], z[0.0,7.6].
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, 0.0, 0.6)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 4.2, 0.6, 2.2)
+    assert hm_has(solids, 10.6, 11.0, 5.3, 6.2, 0.6, 2.2)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, 2.2, 4.6)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 4.2, 4.6, 6.2)
+    assert hm_has(solids, 10.6, 11.0, 5.3, 6.2, 4.6, 6.2)
+    assert hm_has(solids, 10.6, 11.0, 3.2, 6.2, 6.2, 7.6)
 
     let vault = heist_vault_point()
     assert hm_near(vault.x, -6.9)
@@ -187,11 +302,73 @@ test "heist house has two stories, clear vault and clear start/extract/spawns" {
     assert hm_has(solids, 15.8, 16.8, 2.4, 3.1, 9.4, 10.4)
     assert hm_standing_clear(solids, v3(-21.0, 2.4, 6.2), 0.35)
     assert hm_standing_clear(solids, v3(16.2, 2.4, 11.4), 0.35)
+
+    // Shed C, shed D and the box truck are also low enough to scramble onto.
+    assert hm_has(solids, -10.5, -5.5, 0.0, 2.4, -18.0, -13.2)
+    assert hm_has(solids, -9.0, -8.0, 2.4, 3.1, -16.8, -15.8)
+    assert hm_has(solids, 12.5, 17.5, 0.0, 2.5, -16.5, -11.5)
+    assert hm_has(solids, 14.0, 15.0, 2.5, 3.2, -14.5, -13.5)
+    assert hm_has(solids, 14.5, 19.1, 0.0, 2.4, 15.8, 19.0)
+    assert hm_has(solids, 16.0, 17.0, 2.4, 3.0, 16.8, 17.6)
+    assert hm_standing_clear(solids, v3(-7.0, 2.4, -14.4), 0.35)
+    assert hm_standing_clear(solids, v3(15.5, 2.5, -13.2), 0.35)
+    assert hm_standing_clear(solids, v3(17.3, 2.4, 18.5), 0.35)
+}
+
+test "heist windows have 31 clear open holes and sightlines" {
+    let solids = heist_solids()
+    let windows = heist_windows()
+    assert windows.len() == 31
+    let ground: u64 = 0
+    let upper: u64 = 0
+    for w in windows {
+        let is_ground = w.floor == 0
+        assert is_ground || w.floor == 1
+        let y0: f32 = if is_ground { 1.0 } else { 4.2 }
+        let y1: f32 = if is_ground { 2.1 } else { 5.3 }
+        if is_ground {
+            ground += 1
+        } else {
+            upper += 1
+        }
+        let open: Solid = if w.axis == 0 {
+            Solid {
+                min: v3(w.a0, y0, w.b0),
+                max: v3(w.a1, y1, w.b1),
+                color: v3(0.0, 0.0, 0.0),
+            }
+        } else {
+            Solid {
+                min: v3(w.b0, y0, w.a0),
+                max: v3(w.b1, y1, w.a1),
+                color: v3(0.0, 0.0, 0.0),
+            }
+        }
+        // No solid overlaps the full wall-thickness open volume.
+        for b in solids {
+            assert !hm_bodies_overlap(open, b)
+        }
+    }
+    assert ground == 15
+    assert upper == 16
+
+    // Sightlines through windows are clear; the solid wall beside them blocks.
+    assert line_clear(solids, v3(3.2, 1.55, 12.0), v3(3.2, 1.55, 5.0))
+    assert !line_clear(solids, v3(1.0, 1.55, 12.0), v3(1.0, 1.55, 5.0))
+    assert line_clear(solids, v3(5.4, 4.75, 12.0), v3(5.4, 4.75, 5.0))
+}
+
+test "heist windows expose 31 openings and state tracks solids" {
+    assert heist_windows().len() == 31
+
+    let s = new_state()
+    start_heist(mut s)
+    assert s.solids.len() == heist_solids().len()
 }
 
 test "heist patrol routes are clear for a 0.35 m body" {
     let solids = heist_solids()
-    assert heist_guard_count() == 4
+    assert heist_guard_count() == 8
     let steps: u64 = 64
     for i in 0..heist_guard_count() {
         let route = heist_guard_patrol(i)
@@ -253,6 +430,18 @@ test "heist ladders and helper functions return documented coordinates" {
     let p3 = heist_guard_patrol(3)
     assert hm_near(p3.0.x, -0.3) && hm_near(p3.0.z, -2.5)
     assert hm_near(p3.1.x, 0.3) && hm_near(p3.1.z, 5.5)
+    let p4 = heist_guard_patrol(4)
+    assert hm_near(p4.0.x, -4.8) && hm_near(p4.0.z, -1.25)
+    assert hm_near(p4.1.x, -2.0) && hm_near(p4.1.z, -1.25)
+    let p5 = heist_guard_patrol(5)
+    assert hm_near(p5.0.x, -5.4) && hm_near(p5.0.z, 0.3)
+    assert hm_near(p5.1.x, -5.4) && hm_near(p5.1.z, 6.0)
+    let p6 = heist_guard_patrol(6)
+    assert hm_near(p6.0.x, 2.4) && hm_near(p6.0.z, 1.1)
+    assert hm_near(p6.1.x, 8.0) && hm_near(p6.1.z, 1.1)
+    let p7 = heist_guard_patrol(7)
+    assert hm_near(p7.0.x, 3.4) && hm_near(p7.0.z, -7.0)
+    assert hm_near(p7.1.x, 3.4) && hm_near(p7.1.z, -1.2)
     let fallback = heist_guard_patrol(17)
     assert hm_near(fallback.0.x, p0.0.x) && hm_near(fallback.0.z, p0.0.z)
     assert hm_near(fallback.1.x, p0.1.x) && hm_near(fallback.1.z, p0.1.z)
@@ -261,6 +450,10 @@ test "heist ladders and helper functions return documented coordinates" {
     assert heist_guard_kind(1) == PISTOL
     assert heist_guard_kind(2) == SHOTGUN
     assert heist_guard_kind(3) == RIFLE
+    assert heist_guard_kind(4) == RIFLE
+    assert heist_guard_kind(5) == PISTOL
+    assert heist_guard_kind(6) == SHOTGUN
+    assert heist_guard_kind(7) == RIFLE
     assert heist_guard_kind(99) == RIFLE
 
     let spawns = heist_reinforce_spawns()
