@@ -4,7 +4,9 @@ An over-the-shoulder third-person shooter written in [Blood](https://github.com/
 
 ## Play
 
-Open `play.html` in Chrome or Edge. Choose **Shooting Range**, **PvE Arena**, or **Heist** on the start screen, then click to play. Nothing to install.
+Open `play.html` in a current Chrome, Edge, Firefox or Safari with WebGL2. Choose **Shooting Range**, **PvE Arena**, or **Heist** on the start screen, then click to play. Nothing to install.
+
+The world is rendered in **HDR at a deliberately low internal resolution** and scaled up with chunky nearest-neighbour pixels, while the HUD stays sharp at native resolution. Rendering includes a sun shadow map, procedural material detail, local lights, fog, bloom, ACES tonemapping, a lens finish (distortion, edge chromatic fringing, vignette and grain) and mode-specific colour grading. Add `?res=low` or `?res=high` to change the world pixel size. WebGL1 is no longer supported.
 
 The start/pause overlay shows the controls and the three mode buttons. After a game has started, clicking the overlay background resumes without resetting; Esc pauses and shows the overlay again. Add `?mode=pve` or `?mode=heist` to start in that mode, or `?demo` to skip the overlay and run without pointer lock (for example `?mode=heist&demo`).
 
@@ -87,7 +89,9 @@ blood run     # rebuild play.html
 | Hit zones | `hit.blood` |
 | Arena, ladders and targets | `world.blood` |
 | Scrambling and ladders | `climb.blood` |
-| Looks and HUD | `render.blood`, `hud.blood` |
+| World/actor geometry, effects and software HUD | `render.blood`, `hud.blood` |
+| Frame UBO, camera/light matrices and palettes | `gfx.blood` |
+| GPU shader sources (shipped from Blood) | `shaders.blood` |
 | Sounds | `sound.blood` |
 
-`web/shell.html` is the only non-Blood source: the browser glue for input, WebGL and audio.
+`web/shell.html` is the only non-Blood source: a thin browser executor for input, audio and the WebGL2 commands driven by the WASM exports. Static world geometry is built once per run; only dynamic actors, effects, HUD and the 128-float frame UBO cross the boundary each frame.

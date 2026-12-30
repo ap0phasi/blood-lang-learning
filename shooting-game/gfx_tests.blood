@@ -1,0 +1,209 @@
+namespace shooter
+
+priv const GF_BUFFER: u64 = 240_000
+
+priv fn gf_input(dt: f32) -> Vec<f32> {
+    let input: Vec<f32> = [dt, 1.777, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    input
+}
+
+/// Column-major transform of `p` by the 4x4 matrix starting at float `base`.
+priv fn gf_transform(m: [f32], base: u64, p: V3) -> (f32, f32, f32, f32) {
+    let x = m[base] * p.x + m[base + 4] * p.y + m[base + 8] * p.z + m[base + 12]
+    let y = m[base + 1] * p.x + m[base + 5] * p.y + m[base + 9] * p.z + m[base + 13]
+    let z = m[base + 2] * p.x + m[base + 6] * p.y + m[base + 10] * p.z + m[base + 14]
+    let w = m[base + 3] * p.x + m[base + 7] * p.y + m[base + 11] * p.z + m[base + 15]
+    (x, y, z, w)
+}
+
+priv fn gf_cam(h: u64) -> (V3, V3) {
+    let got = std.hot.try_with_box(h) { s: State => (s.cam.pos, s.cam.forward) }
+    got ?? (v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+}
+
+test "g_step advances time; bad handles and short input return 0" {
+    let h = g_new()
+    assert h != 0
+    let input = gf_input(1.0 / 60.0)
+    let out = Vec.filled<f32>(UNIFORM_FLOATS, 0.0)
+    assert g_uniforms(h, 16.0 / 9.0, mut out) == 128
+    let t0 = out[35] // vec4 8 .w = time
+    assert g_step(h, input) == 1
+    assert g_uniforms(h, 16.0 / 9.0, mut out) == 128
+    assert out[35] > t0
+
+    assert g_step(0, input) == 0
+    assert g_step(12345, input) == 0
+    let short: Vec<f32> = [0.016, 1.777]
+    assert g_step(h, short) == 0
+    g_free(h)
+}
+
+test "g_static is a finite triangle mesh with valid materials" {
+    let h = g_new()
+    assert h != 0
+    let out = Vec.filled<f32>(GF_BUFFER, 0.0)
+    let count = g_static(h, mut out)
+    assert count > 0
+    assert count % 3 == 0
+    let vertices = count.to_u64()
+    for i in 0..vertices * 8 {
+        assert std.f32.is_finite(out[i])
+    }
+    let mats: u64 = 0
+    for v in 0..vertices {
+        let m = out[v * 8 + 3]
+        assert m >= 0.0 && m <= 9.0
+        mats += 1
+    }
+    assert mats == vertices
+    g_free(h)
+}
+
+test "g_uniforms fills a finite 128-float frame and projects through the camera" {
+    let h = g_new()
+    assert h != 0
+    assert g_step(h, gf_input(1.0 / 60.0)) == 1
+    let out = Vec.filled<f32>(UNIFORM_FLOATS, 0.0)
+    assert g_uniforms(h, 16.0 / 9.0, mut out) == 128
+    for i in 0..128 {
+        assert std.f32.is_finite(out[i])
+    }
+    let (pos, fwd) = gf_cam(h)
+    let ahead = add(pos, scale(fwd, 10.0))
+    let clip = gf_transform(out.view_of(), 0, ahead)
+    assert clip.3 > 0.0
+    let z = clip.2 / clip.3
+    assert z > -1.0 && z < 1.0
+
+    let tiny = Vec.filled<f32>(16, 0.0)
+    assert g_uniforms(h, 16.0 / 9.0, mut tiny) == 0
+    assert g_uniforms(0, 16.0 / 9.0, mut out) == 0
+    g_free(h)
+}
+
+test "light view-projection maps the point ahead inside clip for range and heist" {
+    let hr = g_new()
+    assert hr != 0
+    assert g_step(hr, gf_input(1.0 / 60.0)) == 1
+    let out = Vec.filled<f32>(UNIFORM_FLOATS, 0.0)
+    assert g_uniforms(hr, 16.0 / 9.0, mut out) == 128
+    let (rpos, rfwd) = gf_cam(hr)
+    let rclip = gf_transform(out.view_of(), 16, add(rpos, scale(rfwd, 10.0)))
+    assert rclip.3 > 0.0
+    let rz = rclip.2 / rclip.3
+    assert rz > -1.0 && rz < 1.0
+    g_free(hr)
+
+    let hh = g_new_mode(MODE_HEIST)
+    assert hh != 0
+    assert g_step(hh, gf_input(1.0 / 60.0)) == 1
+    assert g_uniforms(hh, 16.0 / 9.0, mut out) == 128
+    let (hpos, hfwd) = gf_cam(hh)
+    let hclip = gf_transform(out.view_of(), 16, add(hpos, scale(hfwd, 10.0)))
+    assert hclip.3 > 0.0
+    let hz = hclip.2 / hclip.3
+    assert hz > -1.0 && hz < 1.0
+    g_free(hh)
+}
+
+test "shader sources are non-empty and respect the buffer" {
+    assert g_shader_count() == SHADER_COUNT
+    let buf = Vec.filled<u8>(4096, 0)
+    for id in 0..SHADER_COUNT {
+        let n = g_shader(id, mut buf)
+        assert n > 0
+        assert buf[0] == 35 // '#'
+    }
+    let tiny = Vec.filled<u8>(4, 0)
+    assert g_shader(0, mut tiny) == 0
+    assert g_shader(SHADER_COUNT, mut buf) == 0
+    assert g_shader(999, mut buf) == 0
+}
+
+test "every shader source is GLSL ES 3.00 with a main entry point" {
+    assert SHADER_COUNT == 14
+    assert shader_source(SHADER_COUNT).len() == 0
+    assert shader_source(999).len() == 0
+    let head = "#version 300 es"
+    let needle = "void main"
+    for id in 0..SHADER_COUNT {
+        let src = shader_source(id)
+        let n = src.len()
+        assert n > 0
+        assert n <= 4096
+        assert n >= head.len()
+        for i in 0..head.len() {
+            assert src.byte(i) == head.byte(i)
+        }
+        let m = needle.len()
+        let found = false
+        if n >= m {
+            for i in 0..(n - m + 1) {
+                let same = true
+                for j in 0..m {
+                    if src.byte(i + j) != needle.byte(j) { same = false }
+                }
+                if same { found = true }
+            }
+        }
+        assert found
+    }
+}
+
+test "heist lights are finite and the alarm changes the UBO" {
+    let h = g_new_mode(MODE_HEIST)
+    assert h != 0
+    assert g_step(h, gf_input(1.0 / 60.0)) == 1
+    let calm = Vec.filled<f32>(UNIFORM_FLOATS, 0.0)
+    assert g_uniforms(h, 16.0 / 9.0, mut calm) == 128
+    for i in 0..128 {
+        assert std.f32.is_finite(calm[i])
+    }
+    assert calm[67] == 0.0 // vec4 16 .w = alarm
+
+    let .Some(s) = std.hot.try_box_take<State>(h) else { assert false; return }
+    s.heist.alarm = true
+    let _ = std.hot.try_box_put(h, move s)
+
+    let loud = Vec.filled<f32>(UNIFORM_FLOATS, 0.0)
+    assert g_uniforms(h, 16.0 / 9.0, mut loud) == 128
+    assert loud[67] == 1.0
+    for i in 0..128 {
+        assert std.f32.is_finite(loud[i])
+    }
+    let changed = false
+    for i in 0..128 {
+        if calm[i] != loud[i] { changed = true }
+    }
+    assert changed
+    // Vault light colour (slot 0 -> vec4 19) shifts to red under alarm.
+    assert calm[19 * 4 + 1] != loud[19 * 4 + 1]
+    g_free(h)
+}
+
+test "g_opaque, g_fx and g_hud exports return finite meshes" {
+    let h = g_new()
+    assert h != 0
+    assert g_step(h, gf_input(1.0 / 60.0)) == 1
+    let out = Vec.filled<f32>(GF_BUFFER, 0.0)
+    let opaque = g_opaque(h, 16.0 / 9.0, mut out)
+    assert opaque > 0
+    for i in 0..opaque.to_u64() * 8 {
+        assert std.f32.is_finite(out[i])
+    }
+    let fx = g_fx(h, 16.0 / 9.0, mut out)
+    assert fx % 3 == 0
+    for i in 0..fx.to_u64() * 8 {
+        assert std.f32.is_finite(out[i])
+    }
+    let hud = g_hud(h, 16.0 / 9.0, mut out)
+    assert hud > 0
+    for i in 0..hud.to_u64() * 8 {
+        assert std.f32.is_finite(out[i])
+    }
+    assert g_opaque(0, 16.0 / 9.0, mut out) == 0
+    assert g_fx(0, 16.0 / 9.0, mut out) == 0
+    assert g_hud(0, 16.0 / 9.0, mut out) == 0
+    g_free(h)
+}

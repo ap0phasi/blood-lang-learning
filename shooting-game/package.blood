@@ -2,5 +2,5 @@ Package {
     name: "shooter"
     version: "0.1.0"
     entry: "shooter.main"
-    ffi: Ffi { symbols: ["g_new", "g_new_mode", "g_free", "g_frame", "g_events", "g_sound"] }
+    ffi: Ffi { symbols: ["g_new", "g_new_mode", "g_free", "g_frame", "g_events", "g_sound", "g_step", "g_static", "g_opaque", "g_fx", "g_hud", "g_uniforms", "g_shader", "g_shader_count"] }
 }

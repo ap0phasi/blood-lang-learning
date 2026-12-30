@@ -1,0 +1,239 @@
+namespace shooter
+
+// Uniform data for the WebGL2 renderer: matrices, palette, and local lights
+// packed into a 32-vec4 (128 float) shared UBO.
+
+pub const UNIFORM_FLOATS: u64 = 128
+pub const UBO_VEC4: u64 = 32
+
+priv const CAM_NEAR: f32 = 0.05
+priv const CAM_FAR: f32 = 250.0
+priv const SUN_DIST: f32 = 90.0
+priv const LIGHT_NEAR: f32 = 1.0
+priv const LIGHT_FAR: f32 = 200.0
+priv const EXTENT_ARENA: f32 = 42.0
+priv const EXTENT_HEIST: f32 = 58.0
+priv const MAX_LIGHTS: u32 = 6
+
+/// Column-major 4x4 matrix of the camera basis: rows are right, up, -forward.
+priv fn view_matrix(right: V3, up: V3, fwd: V3, eye: V3) -> [f32; 16] {
+    [
+        right.x, up.x, 0.0 - fwd.x, 0.0,
+        right.y, up.y, 0.0 - fwd.y, 0.0,
+        right.z, up.z, 0.0 - fwd.z, 0.0,
+        0.0 - dot(right, eye), 0.0 - dot(up, eye), dot(fwd, eye), 1.0,
+    ]
+}
+
+/// Column-major OpenGL perspective: maps view -Z to clip z in [-1, 1].
+priv fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let f = 1.0 / std.f32.tan(fovy * 0.5)
+    let nf = 1.0 / (near - far)
+    [
+        f / aspect, 0.0, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
+        0.0, 0.0, (far + near) * nf, 0.0 - 1.0,
+        0.0, 0.0, 2.0 * far * near * nf, 0.0,
+    ]
+}
+
+/// Column-major symmetric orthographic projection.
+priv fn ortho_sym(extent: f32, near: f32, far: f32) -> [f32; 16] {
+    let inv = 1.0 / extent
+    let nf = 1.0 / (far - near)
+    [
+        inv, 0.0, 0.0, 0.0,
+        0.0, inv, 0.0, 0.0,
+        0.0, 0.0, 0.0 - 2.0 * nf, 0.0,
+        0.0, 0.0, 0.0 - (far + near) * nf, 1.0,
+    ]
+}
+
+/// Column-major product a * b.
+priv fn mat4_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    [
+        a[0] * b[0] + a[4] * b[1] + a[8] * b[2] + a[12] * b[3],
+        a[1] * b[0] + a[5] * b[1] + a[9] * b[2] + a[13] * b[3],
+        a[2] * b[0] + a[6] * b[1] + a[10] * b[2] + a[14] * b[3],
+        a[3] * b[0] + a[7] * b[1] + a[11] * b[2] + a[15] * b[3],
+        a[0] * b[4] + a[4] * b[5] + a[8] * b[6] + a[12] * b[7],
+        a[1] * b[4] + a[5] * b[5] + a[9] * b[6] + a[13] * b[7],
+        a[2] * b[4] + a[6] * b[5] + a[10] * b[6] + a[14] * b[7],
+        a[3] * b[4] + a[7] * b[5] + a[11] * b[6] + a[15] * b[7],
+        a[0] * b[8] + a[4] * b[9] + a[8] * b[10] + a[12] * b[11],
+        a[1] * b[8] + a[5] * b[9] + a[9] * b[10] + a[13] * b[11],
+        a[2] * b[8] + a[6] * b[9] + a[10] * b[10] + a[14] * b[11],
+        a[3] * b[8] + a[7] * b[9] + a[11] * b[10] + a[15] * b[11],
+        a[0] * b[12] + a[4] * b[13] + a[8] * b[14] + a[12] * b[15],
+        a[1] * b[12] + a[5] * b[13] + a[9] * b[14] + a[13] * b[15],
+        a[2] * b[12] + a[6] * b[13] + a[10] * b[14] + a[14] * b[15],
+        a[3] * b[12] + a[7] * b[13] + a[11] * b[14] + a[15] * b[15],
+    ]
+}
+
+priv fn put_mat(mut out: [f32], at: u64, m: [f32; 16]) {
+    let i: u64 = 0
+    while i < 16 {
+        out[at + i] = m[i]
+        i += 1
+    }
+}
+
+/// Writes one UBO vec4 slot.
+priv fn set4(mut out: [f32], v: u64, x: f32, y: f32, z: f32, w: f32) {
+    let i = v * 4
+    out[i] = x
+    out[i + 1] = y
+    out[i + 2] = z
+    out[i + 3] = w
+}
+
+/// Writes one local light into the next free slot and returns the new count.
+priv fn add_light(mut out: [f32], slot: u32, pos: V3, radius: f32, color: V3, intensity: f32) -> u32 {
+    if slot >= MAX_LIGHTS { return slot }
+    let base = 18 + slot.to_u64() * 2
+    set4(mut out, base, pos.x, pos.y, pos.z, radius)
+    set4(mut out, base + 1, color.x, color.y, color.z, intensity)
+    slot + 1
+}
+
+/// Fills the 32-vec4 shared UBO; returns 128, or 0 if `out` is too small.
+pub fn fill_uniforms(s: State, aspect: f32, mut out: [f32]) -> u32 {
+    if out.len() < UNIFORM_FLOATS { return 0 }
+    let i: u64 = 0
+    while i < UNIFORM_FLOATS {
+        out[i] = 0.0
+        i += 1
+    }
+
+    let shape: f32 = if aspect > 0.0 { aspect } else { 1.0 }
+    let heist = s.mode == MODE_HEIST
+    let alarmed = heist && s.heist.alarm
+    let alarm: f32 = if alarmed { 1.0 } else { 0.0 }
+
+    // Camera view-projection (vec4 0..3).
+    let cam_proj = perspective(s.cam.fov, shape, CAM_NEAR, CAM_FAR)
+    let cam_view = view_matrix(s.cam.right, s.cam.up, s.cam.forward, s.cam.pos)
+    let view_proj = mat4_mul(cam_proj, cam_view)
+    put_mat(mut out, 0, view_proj)
+
+    // Sun direction, light view-projection (vec4 4..7).
+    let sun_light = normalize(v3(0.52, 0.34, 0.62))
+    let sun_arena = normalize(v3(0.45, 0.55, 0.50))
+    let sun_dir = if heist { sun_light } else { sun_arena }
+    let centre = if heist { v3(0.0, 3.0, 0.0) } else { v3(0.0, 0.0, 0.0) }
+    let extent = if heist { EXTENT_HEIST } else { EXTENT_ARENA }
+    let light_eye = add(centre, scale(sun_dir, SUN_DIST))
+    let light_fwd = normalize(sub(centre, light_eye))
+    let light_right = normalize(cross(light_fwd, v3(0.0, 1.0, 0.0)))
+    let light_up = cross(light_right, light_fwd)
+    let light_view = view_matrix(light_right, light_up, light_fwd, light_eye)
+    let light_proj = ortho_sym(extent, LIGHT_NEAR, LIGHT_FAR)
+    let light_vp = mat4_mul(light_proj, light_view)
+    put_mat(mut out, 16, light_vp)
+
+    // Palette per mode.
+    let exposure: f32 = if heist { 0.95 } else { 0.90 }
+    let sun_intensity: f32 = if heist { 1.90 } else { 1.50 }
+    let sun_color = if heist { v3(1.0, 0.62, 0.36) } else { v3(1.0, 0.82, 0.62) }
+    let bloom = if heist { 1.0 } else { 0.95 }
+    let fog_color = if heist { v3(0.42, 0.30, 0.25) } else { v3(0.36, 0.43, 0.52) }
+    let fog_density: f32 = if heist { 0.0048 } else { 0.0026 }
+    let sky_top = if heist { v3(0.05, 0.085, 0.20) } else { v3(0.035, 0.10, 0.27) }
+    let sky_horizon = if heist { v3(0.58, 0.28, 0.14) } else { v3(0.38, 0.45, 0.55) }
+    let sky_intensity: f32 = if heist { 0.95 } else { 0.88 }
+    let saturation: f32 = if heist { 1.08 } else { 1.10 }
+    let contrast: f32 = if heist { 1.12 } else { 1.12 }
+    let ca: f32 = if heist { 0.0022 } else { 0.0018 }
+    let vignette: f32 = if heist { 0.46 } else { 0.38 }
+    let grain: f32 = if heist { 0.034 } else { 0.030 }
+    let distortion: f32 = if heist { 0.038 } else { 0.030 }
+
+    // Camera and time (vec4 8..11).
+    set4(mut out, 8, s.cam.pos.x, s.cam.pos.y, s.cam.pos.z, s.time)
+    set4(mut out, 9, s.cam.right.x, s.cam.right.y, s.cam.right.z, shape)
+    set4(mut out, 10, s.cam.up.x, s.cam.up.y, s.cam.up.z, exposure)
+    set4(mut out, 11, s.cam.forward.x, s.cam.forward.y, s.cam.forward.z, s.mode.to_f32())
+
+    // Sun, fog, sky and alarm (vec4 12..16).
+    set4(mut out, 12, sun_dir.x, sun_dir.y, sun_dir.z, sun_intensity)
+    set4(mut out, 13, sun_color.x, sun_color.y, sun_color.z, bloom)
+    set4(mut out, 14, fog_color.x, fog_color.y, fog_color.z, fog_density)
+    set4(mut out, 15, sky_top.x, sky_top.y, sky_top.z, sky_intensity)
+    set4(mut out, 16, sky_horizon.x, sky_horizon.y, sky_horizon.z, alarm)
+
+    // Hurt, low health, tan(fov/2), spare (vec4 17).
+    let hurt = clampf(s.player.hurt_t / 0.35, 0.0, 1.0)
+    let low_health: f32 = if s.player.hp > 0 && s.player.hp <= 4 { 1.0 } else { 0.0 }
+    let tan_half = std.f32.tan(s.cam.fov * 0.5)
+    set4(mut out, 17, hurt, low_health, tan_half, 0.0)
+
+    // Local lights (vec4 18..29).
+    let slot: u32 = 0
+    if s.weapon.flash_t > 0.0 {
+        slot = add_light(
+            mut out,
+            slot,
+            current_muzzle(s),
+            11.0,
+            v3(1.0, 0.62, 0.28),
+            7.0,
+        )
+    }
+    if heist {
+        let pulse = 0.65 + 0.35 * std.f32.sin(s.time * 7.0)
+        let vault_color: V3 = if alarmed { v3(1.0, 0.18, 0.10) } else { v3(1.0, 0.72, 0.38) }
+        let vault_int: f32 = if alarmed { 2.5 * pulse } else { 2.8 }
+        slot = add_light(
+            mut out,
+            slot,
+            v3(0.0 - 6.8, 5.5, 0.0 - 5.1),
+            8.5,
+            vault_color,
+            vault_int,
+        )
+        let hall_color: V3 = if alarmed { v3(1.0, 0.22, 0.12) } else { v3(1.0, 0.70, 0.42) }
+        let hall_int: f32 = if alarmed { 2.1 * pulse } else { 1.9 }
+        slot = add_light(mut out, slot, v3(0.0, 2.55, 1.0), 9.0, hall_color, hall_int)
+        slot = add_light(
+            mut out,
+            slot,
+            v3(0.0 - 6.5, 2.55, 4.0),
+            7.0,
+            v3(1.0, 0.60, 0.34),
+            1.5,
+        )
+        slot = add_light(mut out, slot, v3(6.3, 2.55, 4.2), 7.0, v3(0.82, 0.90, 1.0), 1.5)
+        slot = add_light(
+            mut out,
+            slot,
+            v3(0.0, 5.55, 0.0),
+            10.0,
+            v3(1.0, 0.68, 0.40),
+            1.4,
+        )
+    } else {
+        slot = add_light(
+            mut out,
+            slot,
+            v3(0.0 - 8.0, 4.5, 10.0),
+            14.0,
+            v3(1.0, 0.72, 0.45),
+            1.1,
+        )
+        slot = add_light(
+            mut out,
+            slot,
+            v3(14.0, 4.0, 0.0 - 8.0),
+            12.0,
+            v3(0.35, 0.65, 1.0),
+            1.0,
+        )
+    }
+
+    // Post-processing (vec4 30..31).
+    set4(mut out, 30, saturation, contrast, ca, vignette)
+    set4(mut out, 31, grain, distortion, 0.0, 0.0)
+
+    UNIFORM_FLOATS.to_u32()
+}

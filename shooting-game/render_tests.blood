@@ -618,6 +618,93 @@ test "range HUD ignores PvE-only state" {
     assert hud_same(base, odd)
 }
 
+test "static world mesh is world-space triangles with material IDs" {
+    let s = new_state()
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let verts = build_static_mesh(s, mut data.items.slice_mut(0, HOST_FLOATS))
+    dbg(verts)
+    assert verts > 0
+    assert verts % 3 == 0
+    assert verts.to_u64() < 30_000
+    assert_finite(data.view_of(), verts.to_u64() * 8)
+    let min_y: f32 = 1.0e30
+    let max_y: f32 = -1.0e30
+    let max_abs_x: f32 = 0.0
+    let max_abs_z: f32 = 0.0
+    for v in 0..verts.to_u64() {
+        let i = v * 8
+        let y = data[i + 1]
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        let ax = std.f32.abs(data[i])
+        if ax > max_abs_x { max_abs_x = ax }
+        let az = std.f32.abs(data[i + 2])
+        if az > max_abs_z { max_abs_z = az }
+        let mat = data[i + 3]
+        assert mat >= 0.0 && mat <= 9.0
+        assert mat == std.f32.floor(mat)
+    }
+    assert min_y <= 0.01
+    assert max_y > 2.0
+    assert max_abs_x > 5.0
+    assert max_abs_z > 5.0
+}
+
+test "opaque and fx meshes split the player by body alpha" {
+    let data: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let full = new_state()
+    let pinned = new_state()
+    pinned.cam.rig_len = 0.0
+    let faded = new_state()
+    faded.cam.rig_len = 0.6
+    assert camera_player_alpha(full) >= 0.999
+    assert camera_player_alpha(pinned) == 0.0
+    assert camera_player_alpha(faded) > 0.0 && camera_player_alpha(faded) < 1.0
+
+    let n_full = build_opaque_mesh(full, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    let n_pinned = build_opaque_mesh(pinned, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    let n_faded = build_opaque_mesh(faded, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    dbg(n_full)
+    dbg(n_pinned)
+    assert n_full % 3 == 0 && n_pinned % 3 == 0 && n_faded % 3 == 0
+    assert n_full > 100
+    assert n_full.to_u64() - n_pinned.to_u64() > 100
+    assert n_faded == n_pinned
+
+    let f_pinned = build_fx_mesh(pinned, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    let f_faded = build_fx_mesh(faded, 16.0 / 9.0, mut data.items.slice_mut(0, HOST_FLOATS))
+    dbg(f_faded)
+    assert f_pinned == 0
+    assert f_faded % 3 == 0
+    assert f_faded.to_u64() > 100
+    assert_finite(data.view_of(), f_faded.to_u64() * 8)
+}
+
+test "world opaque mesh does not depend on aspect" {
+    let s = new_state()
+    let da: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let db: Vec<f32> = Vec.filled(HOST_FLOATS, 0.0)
+    let na = build_opaque_mesh(s, 1.0, mut da.items.slice_mut(0, HOST_FLOATS))
+    let nb = build_opaque_mesh(s, 2.0, mut db.items.slice_mut(0, HOST_FLOATS))
+    dbg(na)
+    assert na > 0
+    assert na == nb
+    assert_finite(da.view_of(), na.to_u64() * 8)
+    for i in 0..na.to_u64() * 8 {
+        assert da[i] == db[i]
+    }
+}
+
+test "build_hud_mesh emits a finite clip-space stream" {
+    let s = new_state()
+    let data: Vec<f32> = Vec.filled(HUD_FLOATS, 0.0)
+    let verts = build_hud_mesh(s, 16.0 / 9.0, mut data.items.slice_mut(0, HUD_FLOATS))
+    dbg(verts)
+    assert verts > 0
+    assert verts % 3 == 0
+    assert_finite(data.view_of(), verts.to_u64() * 8)
+}
+
 test "uninitialised rig preserves the initial frame" {
     let solved = new_state()
     solved.cam.rig_len = 5.0

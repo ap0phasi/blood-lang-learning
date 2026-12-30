@@ -97,6 +97,82 @@ pub fn g_frame(h: u64, input: [f32], mut out: [f32]) -> u32 {
     drawn
 }
 
+/// Steps one frame without rendering; returns 1 on success.
+@export("g_step")
+pub fn g_step(h: u64, input: [f32]) -> u32 {
+    if input.len() < INPUT_LEN { return 0 }
+    let frame = decode(input)
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    step(mut s, frame)
+    let _ = std.hot.try_box_put(h, move s)
+    1
+}
+
+/// Static arena mesh: floor, solids and ladders; returns the vertex count.
+@export("g_static")
+pub fn g_static(h: u64, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    let count = build_static_mesh(s, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    count
+}
+
+/// World-space opaque mesh; returns the vertex count.
+@export("g_opaque")
+pub fn g_opaque(h: u64, aspect: f32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    let count = build_opaque_mesh(s, aspect, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    count
+}
+
+/// World-space effect mesh; returns the vertex count.
+@export("g_fx")
+pub fn g_fx(h: u64, aspect: f32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    let count = build_fx_mesh(s, aspect, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    count
+}
+
+/// Clip-space HUD mesh; returns the vertex count.
+@export("g_hud")
+pub fn g_hud(h: u64, aspect: f32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    let count = build_hud_mesh(s, aspect, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    count
+}
+
+/// Fills the 32-vec4 shared UBO; returns 128 float values written.
+@export("g_uniforms")
+pub fn g_uniforms(h: u64, aspect: f32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(h) else { return 0 }
+    let count = fill_uniforms(s, aspect, mut out)
+    let _ = std.hot.try_box_put(h, move s)
+    count
+}
+
+/// Copies the UTF-8 shader source for `id` into `out`; returns its byte count.
+@export("g_shader")
+pub fn g_shader(id: u32, mut out: [u8]) -> u32 {
+    let src = shader_source(id)
+    let n = src.len()
+    if n == 0 || out.len() < n { return 0 }
+    let i: u64 = 0
+    while i < n {
+        out[i] = src.byte(i)
+        i += 1
+    }
+    n.to_u32()
+}
+
+/// Number of shader ids exposed by `g_shader`.
+@export("g_shader_count")
+pub fn g_shader_count() -> u32 {
+    SHADER_COUNT
+}
+
 /// The `EV_*` bits raised by the latest step.
 @export("g_events")
 pub fn g_events(h: u64) -> u32 {

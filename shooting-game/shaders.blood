@@ -1,0 +1,70 @@
+namespace shooter
+
+// GLSL ES 3.00 sources for the WebGL2 renderer. Ids 0..13 alternate vertex
+// (even) and fragment (odd) programs. All programs except the HUD share the
+// 32-vec4 std140 UBO `Frame` filled by `gfx.blood`'s `fill_uniforms`.
+
+pub const SHADER_COUNT: u32 = 14
+
+// 0: fullscreen triangle vertex shader.
+priv const SRC_0: str = "#version 300 es\nout vec2 vUv;\nvoid main(){\nvec2 p=vec2(float((gl_VertexID&1)<<2)-1.0,float((gl_VertexID&2)<<1)-1.0);\nvUv=p*0.5+0.5;\ngl_Position=vec4(p,0.0,1.0);\n}\n"
+
+// 1: procedural sky.
+priv const SRC_1: str = "#version 300 es\nprecision highp float;\nlayout(std140) uniform Frame { vec4 u[32]; };\nuniform vec2 uRes;\nin vec2 vUv;\nout vec4 fragColor;\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),mix(hash(i+vec2(0.0,1.0)),hash(i+vec2(1.0,1.0)),f.x),f.y);}\nvoid main(){\nvec2 ndc=gl_FragCoord.xy/uRes*2.0-1.0;\nvec3 ray=normalize(u[11].xyz+u[9].xyz*ndc.x*u[9].w*u[17].z+u[10].xyz*ndc.y*u[17].z);\nvec3 sunD=normalize(u[12].xyz);\nfloat e=ray.y;\nfloat t=pow(clamp(e,0.0,1.0),0.55);\nvec3 col=mix(u[16].xyz,u[15].xyz,t);\nfloat s=max(dot(ray,sunD),0.0);\ncol+=u[13].xyz*pow(s,4.0)*0.06*u[15].w*(0.5+0.5*exp(-abs(e)*4.0));\nif(e>0.0){\nvec2 cp=ray.xz/(e+0.18)*1.6;\nfloat cl=noise(cp*0.8+vec2(u[8].w*0.01,0.0))*0.6+noise(cp*1.9)*0.4;\nfloat band=smoothstep(0.02,0.22,e)*(1.0-smoothstep(0.45,0.85,e));\ncol=mix(col,(u[16].xyz*0.5+u[15].xyz*0.75)*1.25,smoothstep(0.48,0.82,cl)*band*0.35);\n}\ncol+=u[13].xyz*u[15].w*(pow(s,700.0)*5.0+pow(s,24.0)*0.35+pow(s,4.0)*0.06);\nif(e<0.0) col=mix(col,u[14].xyz*0.9,clamp(-e*3.0,0.0,1.0));\nfragColor=vec4(col,1.0);\n}\n"
+
+// 2: world-space geometry vertex shader.
+priv const SRC_2: str = "#version 300 es\nlayout(std140) uniform Frame { vec4 u[32]; };\nlayout(location=0) in vec4 aPosMat;\nlayout(location=1) in vec4 aColor;\nout vec3 vWorld;\nout vec3 vColor;\nout float vMat;\nout float vAlpha;\nvoid main(){\nvWorld=aPosMat.xyz;\nvColor=aColor.rgb;\nvMat=aPosMat.w;\nvAlpha=aColor.a;\ngl_Position=u[0]*aPosMat.x+u[1]*aPosMat.y+u[2]*aPosMat.z+u[3];\n}\n"
+
+// 3: world-space PBR-ish shading: flat normals, procedural detail, sun shadow,
+// hemisphere ambient, six local lights, fog and emissive materials.
+priv const SRC_3: str = "#version 300 es\nprecision highp float;\nprecision highp sampler2DShadow;\nlayout(std140) uniform Frame { vec4 u[32]; };\nuniform sampler2DShadow uShadow;\nin vec3 vWorld;\nin vec3 vColor;\nin float vMat;\nin float vAlpha;\nout vec4 fragColor;\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),mix(hash(i+vec2(0.0,1.0)),hash(i+vec2(1.0,1.0)),f.x),f.y);}\nfloat fbm(vec2 p){float a=0.5,s=0.0;for(int i=0;i<3;i++){s+=a*noise(p);p=p*2.03+vec2(1.7,9.2);a*=0.5;}return s;}\nvec2 tp(vec3 p,vec3 n){vec3 a=abs(n);if(a.y>=a.x&&a.y>=a.z)return p.xz;if(a.x>=a.z)return p.zy;return p.xy;}\nvec3 detail(float m,vec2 uv){\nif(m<0.5){float d=fbm(uv*1.9)*0.6+noise(uv*15.0)*0.4;return vec3(0.86+d*0.16,0.85,0.12);}\nif(m<1.5){float w=fbm(uv*0.8)*1.6;float g=sin(uv.y*22.0+w*4.0)*0.5+0.5;return vec3(0.84+g*0.12+noise(vec2(uv.x*4.0,uv.y*48.0+w*7.0))*0.05,0.55,0.28);}\nif(m<2.5){float d=noise(vec2(uv.x*4.0,uv.y*70.0))*0.55+noise(uv*7.0)*0.45;return vec3(0.85+d*0.16,0.32,0.6);}\nif(m<3.5){float d=fbm(uv*2.6)*0.68+noise(uv*11.0)*0.32;return vec3(0.76+d*0.30,0.9,0.05);}\nif(m<4.5){float d=hash(floor(uv*30.0))*0.35+fbm(uv*2.4)*0.45+noise(uv*9.0)*0.2;return vec3(0.82+d*0.22,0.9,0.08);}\nif(m<5.5){float w=(sin(uv.x*95.0)*sin(uv.y*95.0))*0.5+0.5;return vec3(0.87+w*0.07+noise(uv*20.0)*0.06,0.95,0.03);}\nif(m<6.5){return vec3(0.94+fbm(uv*3.2)*0.08,0.6,0.22);}\nif(m<7.5){return vec3(1.0,0.4,0.1);}\nif(m<8.5){return vec3(0.91+(noise(uv*8.0)*0.55+noise(uv*26.0)*0.45)*0.10,0.7,0.15);}\nreturn vec3(0.88+(fbm(uv*1.4)*0.7+noise(uv*8.0)*0.3)*0.16,0.85,0.1);\n}\nvoid main(){\nvec3 N=normalize(cross(dFdx(vWorld),dFdy(vWorld)));\nvec2 uv=tp(vWorld,N);\nvec3 det=(vMat>3.5&&vMat<4.5&&u[11].w<=1.5)?detail(0.0,uv):detail(vMat,uv);\nvec3 albedo=vColor;\nif(vMat>3.5&&vMat<4.5&&u[11].w>1.5)albedo=mix(vec3(0.27,0.265,0.25),vec3(0.36,0.345,0.32),fbm(uv*1.3));\nalbedo*=det.x;\nfloat sp=det.z;\nvec3 L=normalize(u[12].xyz);\nfloat ndl=max(dot(N,L),0.0);\nvec4 sc=u[4]*vWorld.x+u[5]*vWorld.y+u[6]*vWorld.z+u[7];\nvec3 nd=sc.xyz/sc.w;\nvec2 suv=nd.xy*0.5+0.5;\nfloat sd=nd.z*0.5+0.5;\nfloat shadow=1.0;\nif(suv.x>0.002&&suv.x<0.998&&suv.y>0.002&&suv.y<0.998&&sd>0.0&&sd<1.0){\nfloat bias=0.0007+0.0012*(1.0-ndl);\nfloat sum=0.0;\nfor(int yy=-1;yy<=1;yy++){for(int xx=-1;xx<=1;xx++){sum+=texture(uShadow,vec3(suv+vec2(float(xx),float(yy))/2048.0,sd-bias));}}\nshadow=sum/9.0;\n}\nvec3 V=normalize(u[8].xyz-vWorld);\nvec3 amb=mix(u[14].xyz*0.12,u[15].xyz*0.55+u[16].xyz*0.20,0.5+0.5*N.y)*u[15].w*0.30;\namb+=vec3(0.07,0.062,0.052)*max(-N.y,0.0)*u[15].w;\nvec3 lit=albedo*(u[13].xyz*u[12].w*ndl*shadow+amb);\nvec3 H=normalize(L+V);\nlit+=u[13].xyz*(pow(max(dot(N,H),0.0),mix(8.0,64.0,sp))*sp*u[12].w*shadow*ndl);\nfloat rim=pow(1.0-max(dot(N,V),0.0),3.0);\nlit+=u[16].xyz*u[15].w*rim*(0.06+0.06*shadow);\nfloat fill=max(dot(N,V),0.0);\nlit+=albedo*(u[15].xyz+u[16].xyz*0.4)*u[15].w*(0.04+0.18*fill);\nfor(int i=0;i<6;i++){\nvec4 lp=u[18+i*2];\nvec4 lc=u[19+i*2];\nvec3 d=lp.xyz-vWorld;\nfloat dd=length(d);\nif(lp.w>0.0&&dd<lp.w){\nfloat att=1.0-dd/lp.w;\natt*=att;\nfloat diff=max(dot(N,d/max(dd,0.0001)),0.0);\nlit+=albedo*lc.rgb*lc.w*diff*(att*0.9+att*att*0.7);\n}\n}\nif(vMat>6.5&&vMat<7.5)lit+=albedo*2.5;\nfloat dist=length(u[8].xyz-vWorld);\nfloat fog=1.0-exp(-dist*u[14].w*1.35*(0.55+0.45*exp(-max(vWorld.y,0.0)*0.08)));\nlit=mix(lit,u[14].xyz*0.85,clamp(fog,0.0,1.0));\nfragColor=vec4(lit,1.0);\n}\n"
+
+// 4: effect stream vertex shader (same layout as world geometry).
+priv const SRC_4: str = "#version 300 es\nlayout(std140) uniform Frame { vec4 u[32]; };\nlayout(location=0) in vec4 aPosMat;\nlayout(location=1) in vec4 aColor;\nout vec3 vWorld;\nout vec3 vColor;\nout float vMat;\nout float vAlpha;\nvoid main(){\nvWorld=aPosMat.xyz;\nvColor=aColor.rgb;\nvMat=aPosMat.w;\nvAlpha=aColor.a;\ngl_Position=u[0]*aPosMat.x+u[1]*aPosMat.y+u[2]*aPosMat.z+u[3];\n}\n"
+
+// 5: effect stream fragment shader: faded player lit short-form, effects HDR.
+priv const SRC_5: str = "#version 300 es\nprecision highp float;\nlayout(std140) uniform Frame { vec4 u[32]; };\nin vec3 vWorld;\nin vec3 vColor;\nin float vMat;\nin float vAlpha;\nout vec4 fragColor;\nvoid main(){\nif(vMat<198.5){\nvec3 N=normalize(cross(dFdx(vWorld),dFdy(vWorld)));\nvec3 L=normalize(u[12].xyz);\nfloat ndl=max(dot(N,L),0.0);\nvec3 amb=mix(u[14].xyz*0.12,u[15].xyz*0.55+u[16].xyz*0.20,0.5+0.5*N.y)*u[15].w*0.30;\nvec3 col=vColor*(u[13].xyz*u[12].w*ndl+amb);\nfloat dist=length(u[8].xyz-vWorld);\nfloat fog=1.0-exp(-dist*u[14].w*1.35);\ncol=mix(col,u[14].xyz*0.85,clamp(fog,0.0,1.0));\nfragColor=vec4(col,vAlpha);\n}else{\nfragColor=vec4(vColor*3.2,vAlpha);\n}\n}\n"
+
+// 6: shadow pass vertex shader.
+priv const SRC_6: str = "#version 300 es\nlayout(std140) uniform Frame { vec4 u[32]; };\nlayout(location=0) in vec4 aPosMat;\nvoid main(){\ngl_Position=u[4]*aPosMat.x+u[5]*aPosMat.y+u[6]*aPosMat.z+u[7];\n}\n"
+
+// 7: shadow pass fragment shader (depth only).
+priv const SRC_7: str = "#version 300 es\nprecision highp float;\nvoid main(){}\n"
+
+// 8: bloom bright pass with soft threshold.
+priv const SRC_8: str = "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nlayout(std140) uniform Frame { vec4 u[32]; };\nuniform sampler2D uScene;\nin vec2 vUv;\nout vec4 fragColor;\nvoid main(){\nvec3 c=texture(uScene,vUv).rgb;\nfloat lum=dot(c,vec3(0.2126,0.7152,0.0722));\nfloat th=u[13].w;\nfloat contrib=max(lum-th+0.15,0.0)/max(lum,0.0001);\nfragColor=vec4(c*contrib,1.0);\n}\n"
+
+// 9: separable 9-tap Gaussian blur.
+priv const SRC_9: str = "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nuniform sampler2D uTex;\nuniform vec2 uDir;\nin vec2 vUv;\nout vec4 fragColor;\nvoid main(){\nvec3 c=texture(uTex,vUv).rgb*0.227027;\nc+=(texture(uTex,vUv+uDir).rgb+texture(uTex,vUv-uDir).rgb)*0.1945946;\nc+=(texture(uTex,vUv+uDir*2.0).rgb+texture(uTex,vUv-uDir*2.0).rgb)*0.1216216;\nc+=(texture(uTex,vUv+uDir*3.0).rgb+texture(uTex,vUv-uDir*3.0).rgb)*0.054054;\nc+=(texture(uTex,vUv+uDir*4.0).rgb+texture(uTex,vUv-uDir*4.0).rgb)*0.016216;\nfragColor=vec4(c,1.0);\n}\n"
+
+// 10: composite: bloom add, contact AO, exposure, ACES, gamma, grade.
+priv const SRC_10: str = "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nlayout(std140) uniform Frame { vec4 u[32]; };\nuniform sampler2D uScene;\nuniform sampler2D uBloom;\nuniform sampler2D uDepth;\nuniform vec2 uRes;\nin vec2 vUv;\nout vec4 fragColor;\nvoid main(){\nvec3 col=texture(uScene,vUv).rgb+texture(uBloom,vUv).rgb*0.60;\nfloat d=texture(uDepth,vUv).x;\nif(d<0.9999){\nvec2 px=1.0/uRes;\nfloat occ=0.0;\nfor(int i=0;i<8;i++){\nfloat a=float(i)*0.7853981634;\nvec2 dir=vec2(cos(a),sin(a));\nfloat r=(i%2==0)?3.0:1.5;\nfloat n=texture(uDepth,vUv+dir*px*r).x;\nfloat th=(r>2.0)?0.0004:0.00012;\nif(n<d-th)occ+=1.0;\n}\nocc/=8.0;\ncol*=1.0-occ*0.12;\n}\ncol*=u[10].w;\ncol=clamp((col*(2.51*col+0.03))/(col*(2.43*col+0.59)+0.14),0.0,1.0);\ncol=pow(max(col,vec3(0.0)),vec3(1.0/2.2));\nif(u[11].w>1.5){\nfloat l=dot(col,vec3(0.299,0.587,0.114));\ncol=mix(col,col*vec3(1.04,1.0,0.94),smoothstep(0.45,0.95,l)*0.6);\ncol=mix(col,col*vec3(0.92,1.0,1.08),(1.0-smoothstep(0.05,0.45,l))*0.5);\n}\nfloat lum=dot(col,vec3(0.2126,0.7152,0.0722));\ncol=mix(vec3(lum),col,u[30].x);\ncol=(col-0.5)*u[30].y+0.5;\nfragColor=vec4(clamp(col,0.0,1.0),1.0);\n}\n"
+
+// 11: bodycam-style present pass at native resolution.
+priv const SRC_11: str = "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nlayout(std140) uniform Frame { vec4 u[32]; };\nuniform sampler2D uScene;\nuniform vec2 uRes;\nin vec2 vUv;\nout vec4 fragColor;\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nvoid main(){\nvec2 c=vUv*2.0-1.0;\nfloat aspect=u[9].w;\nfloat r2=dot(c,c);\nfloat dist=u[31].y;\nvec2 cs=c*(1.0-dist*r2*0.55);\nvec2 uv=cs*0.5+0.5;\nvec2 lo=0.5/max(uRes,vec2(1.0));\nvec2 hi=1.0-lo;\nuv=clamp(uv,lo,hi);\nvec2 dir=c/max(length(c),0.0001);\nfloat ca=u[30].z*(0.25+r2*0.9);\nvec2 off=dir*ca;\nvec3 col;\ncol.r=texture(uScene,clamp(uv+off,lo,hi)).r;\ncol.g=texture(uScene,uv).g;\ncol.b=texture(uScene,clamp(uv-off,lo,hi)).b;\nfloat time=u[8].w;\nfloat edge=smoothstep(0.35,1.25,length(c*vec2(aspect*0.72,1.0)));\ncol*=1.0-u[30].w*edge;\nfloat hurt=u[17].x;\nfloat hurtAmt=clamp(hurt*(0.25+0.75*edge),0.0,1.0)*0.22;\ncol=mix(col,col*vec3(1.15,0.45,0.42)+vec3(0.18,0.0,0.0),hurtAmt);\nfloat alarm=u[16].w;\nfloat pulse=0.5+0.5*sin(time*7.0);\nfloat alarmAmt=alarm*pulse*edge*0.18;\ncol=mix(col,col*vec3(1.18,0.42,0.38)+vec3(0.05,0.0,0.0),alarmAmt);\nfloat g=hash(gl_FragCoord.xy+vec2(fract(time)*613.7,time*247.3));\nfloat lum=dot(col,vec3(0.299,0.587,0.114));\ncol+=(g-0.5)*u[31].x*(1.0-lum*0.7);\nfragColor=vec4(clamp(col,0.0,1.0),1.0);\n}\n"
+
+// 12: HUD vertex shader (clip-space positions).
+priv const SRC_12: str = "#version 300 es\nlayout(location=0) in vec4 aPos;\nlayout(location=1) in vec4 aColor;\nout vec4 vColor;\nvoid main(){\nvColor=aColor;\ngl_Position=aPos;\n}\n"
+
+// 13: HUD fragment shader.
+priv const SRC_13: str = "#version 300 es\nprecision highp float;\nin vec4 vColor;\nout vec4 fragColor;\nvoid main(){fragColor=vColor;}\n"
+
+pub fn shader_source(id: u32) -> str {
+    match id {
+        0 => SRC_0,
+        1 => SRC_1,
+        2 => SRC_2,
+        3 => SRC_3,
+        4 => SRC_4,
+        5 => SRC_5,
+        6 => SRC_6,
+        7 => SRC_7,
+        8 => SRC_8,
+        9 => SRC_9,
+        10 => SRC_10,
+        11 => SRC_11,
+        12 => SRC_12,
+        13 => SRC_13,
+        _ => "",
+    }
+}

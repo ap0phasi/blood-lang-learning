@@ -47,6 +47,8 @@ priv struct Vert {
 }
 
 /// Write position and the view used to project world points.
+/// In world mode vertices are (x, y, z, material, r, g, b, a) and `w` only
+/// carries view depth for culling.
 priv struct Pen {
     at: u64 // floats written
     eye: V3
@@ -56,6 +58,9 @@ priv struct Pen {
     sx: f32
     sy: f32
     aspect: f32
+    world: bool
+    cull: bool
+    mat: f32 // < 250 forces a material, 255 auto-picks from colour
 }
 
 priv fn pen_of(cam: Camera, aspect: f32) -> Pen {
@@ -70,7 +75,28 @@ priv fn pen_of(cam: Camera, aspect: f32) -> Pen {
         sx: focal / shape,
         sy: focal,
         aspect: shape,
+        world: false,
+        cull: true,
+        mat: 0.0,
     }
+}
+
+/// A pen that writes world-space triangles with a material ID per vertex.
+priv fn world_pen_of(cam: Camera, aspect: f32, cull: bool) -> Pen {
+    let p = pen_of(cam, aspect)
+    Pen { world: true, cull: cull, mat: 255.0, ..p }
+}
+
+/// Picks a surface material from a vertex colour.
+priv fn auto_material(c: V3) -> f32 {
+    let hi = std.f32.max(c.x, std.f32.max(c.y, c.z))
+    let lo = std.f32.min(c.x, std.f32.min(c.y, c.z))
+    let spread = hi - lo
+    if c.x > 0.72 && c.y > 0.5 && c.z > 0.3 && c.x > c.y && c.y > c.z { return 6.0 }
+    if (hi < 0.36 && spread < 0.12) || (hi < 0.5 && spread < 0.06) { return 2.0 }
+    if c.x > c.y * 1.18 && c.y > c.z * 1.08 { return 1.0 }
+    if c.y > c.x * 1.06 && c.y > c.z * 1.06 { return 3.0 }
+    5.0
 }
 
 @inline(always)
@@ -79,7 +105,11 @@ priv fn put(mut pen: Pen, mut out: [f32], v: Vert) {
     out[i] = v.x
     out[i + 1] = v.y
     out[i + 2] = v.z
-    out[i + 3] = v.w
+    if pen.world {
+        out[i + 3] = if pen.mat < 250.0 { pen.mat } else { auto_material(v3(v.r, v.g, v.b)) }
+    } else {
+        out[i + 3] = v.w
+    }
     out[i + 4] = v.r
     out[i + 5] = v.g
     out[i + 6] = v.b
@@ -97,10 +127,23 @@ priv fn emit(mut pen: Pen, mut out: [f32], a: Vert, b: Vert, c: Vert) {
 }
 
 /// Perspective projection; w is view depth, so the GPU does the clipping.
+/// In world mode x/y/z stay in world space and w is still the view depth.
 @inline(always)
 priv fn project(pen: Pen, p: V3, color: V3, alpha: f32) -> Vert {
     let d = sub(p, pen.eye)
     let w = dot(d, pen.fwd)
+    if pen.world {
+        return Vert {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            w,
+            r: color.x,
+            g: color.y,
+            b: color.z,
+            a: alpha,
+        }
+    }
     Vert {
         x: dot(d, pen.right) * pen.sx,
         y: dot(d, pen.up) * pen.sy,
@@ -125,15 +168,17 @@ priv fn fogged(pen: Pen, p: V3, color: V3) -> V3 {
 }
 
 /// Flat directional light plus ambient for a face with unit normal `n`.
+/// The GPU renderer owns shading, so colours pass through unchanged.
 @inline(always)
 priv fn lit(color: V3, n: V3) -> V3 {
-    scale(color, AMBIENT + SUN * std.f32.max(dot(n, SUN_DIR), 0.0))
+    color
 }
 
 /// One opaque world vertex: project `p` with fog on `color`.
 @inline(always)
 priv fn vertex(pen: Pen, p: V3, color: V3) -> Vert {
-    project(pen, p, fogged(pen, p, color), 1.0)
+    let c = if pen.world { color } else { fogged(pen, p, color) }
+    project(pen, p, c, 1.0)
 }
 
 /// Opaque world triangle with per-vertex fog.
@@ -141,11 +186,24 @@ priv fn tri(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, color: V3) {
     let va = vertex(pen, a, color)
     let vb = vertex(pen, b, color)
     let vc = vertex(pen, c, color)
-    if (va.w <= 0.0 && vb.w <= 0.0 && vc.w <= 0.0) || (va.w > FAR && vb.w > FAR && vc.w > FAR) { return }
+    if pen.cull
+        && ((va.w <= 0.0 && vb.w <= 0.0 && vc.w <= 0.0) || (va.w > FAR && vb.w > FAR && vc.w > FAR)) { return }
     emit(mut pen, mut out, va, vb, vc)
 }
 
 priv fn quad(mut pen: Pen, mut out: [f32], a: V3, b: V3, c: V3, d: V3, color: V3) {
+    if pen.world {
+        let va = vertex(pen, a, color)
+        let vb = vertex(pen, b, color)
+        let vc = vertex(pen, c, color)
+        let vd = vertex(pen, d, color)
+        if pen.cull
+            && ((va.w <= 0.0 && vb.w <= 0.0 && vc.w <= 0.0 && vd.w <= 0.0)
+                || (va.w > FAR && vb.w > FAR && vc.w > FAR && vd.w > FAR)) { return }
+        emit(mut pen, mut out, va, vb, vc)
+        emit(mut pen, mut out, va, vc, vd)
+        return
+    }
     // Project and fog all four corners together with 128-bit SIMD.
     let ex = pen.eye.x
     let ey = pen.eye.y
@@ -228,7 +286,15 @@ priv fn cells(len: f32) -> u64 {
 priv fn face(mut pen: Pen, mut out: [f32], centre: V3, u: V3, v: V3, color: V3) {
     let w = dot(sub(centre, pen.eye), pen.fwd)
     let radius = length(u) + length(v)
-    if w + radius <= 0.0 || w - radius > FAR { return }
+    if pen.cull && (w + radius <= 0.0 || w - radius > FAR) { return }
+    if pen.world {
+        let corner = sub(sub(centre, u), v)
+        let du = scale(u, 2.0)
+        let dv = scale(v, 2.0)
+        let q = add(corner, du)
+        quad(mut pen, mut out, corner, q, add(q, dv), add(corner, dv), color)
+        return
+    }
     let nu = cells(2.0 * length(u))
     let nv = cells(2.0 * length(v))
     let du = scale(u, 2.0 / nu.to_f32())
@@ -247,7 +313,7 @@ priv fn face(mut pen: Pen, mut out: [f32], centre: V3, u: V3, v: V3, color: V3) 
 priv fn side(mut pen: Pen, mut out: [f32], centre: V3, half: V3, u: V3, v: V3, color: V3, top: V3) {
     let mid = add(centre, half)
     let n = normalize(half)
-    if dot(n, sub(pen.eye, mid)) <= 0.0 { return }
+    if pen.cull && dot(n, sub(pen.eye, mid)) <= 0.0 { return }
     let base = if n.y > 0.7 { top } else { color }
     face(mut pen, mut out, mid, u, v, lit(base, n))
 }
@@ -263,6 +329,7 @@ priv fn cuboid(mut pen: Pen, mut out: [f32], c: V3, ax: V3, ay: V3, az: V3, colo
 }
 
 priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
+    pen.mat = 4.0
     let count = std.f32.ceil(2.0 * ARENA / TILE).to_u32_sat().to_u64()
     let size = 2.0 * ARENA / count.to_f32()
     let dark = lit(v3(0.40, 0.41, 0.38), v3(0.0, 1.0, 0.0))
@@ -275,7 +342,7 @@ priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
             let centre = v3(x + size * 0.5, 0.0, z + size * 0.5)
             let w = dot(sub(centre, pen.eye), pen.fwd)
             let radius = size * 0.7072
-            if w + radius <= 0.0 || w - radius > FAR { continue }
+            if pen.cull && (w + radius <= 0.0 || w - radius > FAR) { continue }
             quad(
                 mut pen,
                 mut out,
@@ -287,6 +354,7 @@ priv fn draw_floor(mut pen: Pen, mut out: [f32]) {
             )
         }
     }
+    pen.mat = 255.0
 }
 
 priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
@@ -295,7 +363,25 @@ priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
         let centre = add(b.min, half)
         let w = dot(sub(centre, pen.eye), pen.fwd)
         let radius = length(half)
-        if w + radius <= 0.0 || w - radius > FAR { continue }
+        if pen.cull && (w + radius <= 0.0 || w - radius > FAR) { continue }
+        let c = b.color
+        let hi = std.f32.max(c.x, std.f32.max(c.y, c.z))
+        let lo = std.f32.min(c.x, std.f32.min(c.y, c.z))
+        pen.mat = if c.x > 0.5 && c.y < 0.3 && c.z < 0.3 {
+            2.0
+        } else if c.y > c.x * 1.15 && c.y > c.z * 1.15 {
+            3.0
+        } else if (c.y > c.x * 1.5 && c.z > c.x * 1.5) || (c.z > c.x * 1.12 && c.z > c.y * 1.04) {
+            2.0
+        } else if c.x > c.y * 1.22 && c.y > c.z * 1.14 && c.z < c.y {
+            1.0
+        } else if c.x > c.y * 1.12 && c.z > c.y * 1.04 && c.y < 0.46 {
+            5.0
+        } else if hi - lo < 0.09 {
+            0.0
+        } else {
+            9.0
+        }
         cuboid(
             mut pen,
             mut out,
@@ -307,6 +393,7 @@ priv fn draw_solids(mut pen: Pen, mut out: [f32], solids: Vec<Solid>) {
             scale(b.color, 1.12),
         )
     }
+    pen.mat = 255.0
 }
 
 /// A wall ladder: two rails and rungs just off the wall face along `normal`.
@@ -356,14 +443,16 @@ priv fn draw_ladder(mut pen: Pen, mut out: [f32], l: Ladder) {
 }
 
 priv fn draw_ladders(mut pen: Pen, mut out: [f32], ladders: Vec<Ladder>) {
+    pen.mat = 2.0
     for l in ladders {
         let mid = v3(l.base.x, (l.base.y + l.top + LADDER_RUN_OVER) * 0.5, l.base.z)
         let hh = (l.top + LADDER_RUN_OVER - l.base.y) * 0.5
         let radius = std.f32.abs(hh) + 1.2
         let w = dot(sub(mid, pen.eye), pen.fwd)
-        if w + radius <= 0.0 || w - radius > FAR { continue }
+        if pen.cull && (w + radius <= 0.0 || w - radius > FAR) { continue }
         draw_ladder(mut pen, mut out, l)
     }
+    pen.mat = 255.0
 }
 
 /// Point `i` of a circle of `radius` around `centre` in the plane of `u`, `v`.
@@ -406,6 +495,7 @@ priv fn draw_board(mut pen: Pen, mut out: [f32], t: Target) {
     let wood = v3(0.40, 0.30, 0.20)
     let hinge = sub(t.pos, v3(0.0, t.radius, 0.0))
     let height = std.f32.max(hinge.y, 0.0)
+    pen.mat = 1.0
     cuboid(
         mut pen,
         mut out,
@@ -429,11 +519,13 @@ priv fn draw_board(mut pen: Pen, mut out: [f32], t: Target) {
 
     let front = add(centre, scale(n, BOARD_HALF))
     let r = t.radius
+    pen.mat = 8.0
     ring(mut pen, mut out, front, x, u, 0.0, 0.18, gold)
     ring(mut pen, mut out, front, x, u, 0.18, 0.18 + (r - 0.18) / 3.0, red)
     ring(mut pen, mut out, front, x, u, 0.18 + (r - 0.18) / 3.0, r - (r - 0.18) / 3.0, pale)
     ring(mut pen, mut out, front, x, u, r - (r - 0.18) / 3.0, r, red)
 
+    pen.mat = 1.0
     let back = sub(centre, scale(n, BOARD_HALF))
     ring(mut pen, mut out, back, x, u, 0.0, r, lerp(lit(wood, scale(n, -1.0)), white(), flash))
     let edge = scale(wood, 0.7)
@@ -448,6 +540,7 @@ priv fn draw_board(mut pen: Pen, mut out: [f32], t: Target) {
             edge,
         )
     }
+    pen.mat = 255.0
 }
 
 /// Unit sphere point; `lat` runs 0..8 from the bottom, `lon` 0..12 around.
@@ -459,6 +552,7 @@ priv fn globe(lat: u64, lon: u64) -> V3 {
 
 priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
     if t.down_t > 0.0 { return }
+    pen.mat = 2.0
     let flash: f32 = if t.flash_t > 0.0 { 0.85 } else { 0.0 }
     let cyan = v3(0.15, 0.85, 0.95)
     for i in 0..8 {
@@ -468,7 +562,7 @@ priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
             let b = globe(i, j + 1)
             let c = globe(i + 1, j + 1)
             let n = normalize(add(add(a, b), add(c, d)))
-            if dot(n, sub(pen.eye, add(t.pos, scale(n, t.radius)))) <= 0.0 {
+            if pen.cull && dot(n, sub(pen.eye, add(t.pos, scale(n, t.radius)))) <= 0.0 {
                 a = b
                 d = c
                 continue
@@ -487,19 +581,22 @@ priv fn draw_orb(mut pen: Pen, mut out: [f32], t: Target) {
             d = c
         }
     }
+    pen.mat = 255.0
 }
 
 priv fn draw_targets(mut pen: Pen, mut out: [f32], targets: Vec<Target>) {
+    pen.mat = 255.0
     for t in targets {
         let w = dot(sub(t.pos, pen.eye), pen.fwd)
         let radius = t.radius + t.pos.y + 0.8
-        if w + radius <= 0.0 || w - radius > FAR { continue }
+        if pen.cull && (w + radius <= 0.0 || w - radius > FAR) { continue }
         if t.kind == 0 {
             draw_board(mut pen, mut out, t)
         } else {
             draw_orb(mut pen, mut out, t)
         }
     }
+    pen.mat = 255.0
 }
 
 /// A box stretched from `from` to `to` with a square cross-section.
@@ -1171,7 +1268,7 @@ priv fn bot_arms(mut pen: Pen, mut out: [f32], b: Bot, time: f32, q: BotBasis, l
 priv fn draw_bot(mut pen: Pen, mut out: [f32], b: Bot, time: f32) {
     if !b.alive && b.down_t <= 0.0 { return }
     let w = dot(sub(b.pos, pen.eye), pen.fwd)
-    if w + 3.0 <= 0.0 || w - 3.0 > FAR { return }
+    if pen.cull && (w + 3.0 <= 0.0 || w - 3.0 > FAR) { return }
     let look = bot_look(b)
     let q = bot_basis(b, time)
     let swing: f32 = if b.alive && b.speed > 0.2 { 0.6 * std.f32.sin(b.walk_phase) } else { 0.0 }
@@ -1359,3 +1456,53 @@ pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
     draw_hud(mut pen, mut out, s)
     (pen.at / STRIDE_F32).to_u32()
 }
+
+/// World-space stream of the static arena: floor, solids and ladders.
+pub fn build_static_mesh(s: State, mut out: [f32]) -> u32 {
+    let pen = world_pen_of(s.cam, 1.0, false)
+    draw_floor(mut pen, mut out)
+    draw_solids(mut pen, mut out, s.solids)
+    draw_ladders(mut pen, mut out, s.ladders)
+    (pen.at / STRIDE_F32).to_u32()
+}
+
+/// World-space opaque stream: targets, bots and the solid player body.
+pub fn build_opaque_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
+    let pen = world_pen_of(s.cam, aspect, true)
+    draw_targets(mut pen, mut out, s.targets)
+    draw_bots(mut pen, mut out, s.bots, s.time)
+    if camera_player_alpha(s) >= 0.999 {
+        draw_player(mut pen, mut out, s)
+    }
+    (pen.at / STRIDE_F32).to_u32()
+}
+
+/// World-space effect stream: faded body, tracers, sparks and muzzle flash.
+pub fn build_fx_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
+    let pen = world_pen_of(s.cam, aspect, true)
+    let body_alpha = camera_player_alpha(s)
+    if body_alpha > 0.0 && body_alpha < 1.0 {
+        let start = pen.at
+        pen.mat = 198.0
+        draw_player(mut pen, mut out, s)
+        fade_vertices(mut out, start, pen.at, body_alpha)
+    }
+    pen.mat = 199.0
+    draw_tracers(mut pen, mut out, s.tracers)
+    draw_sparks(mut pen, mut out, s.sparks)
+    if !climb_active(s) && body_alpha > 0.0 {
+        let start = pen.at
+        draw_flash(mut pen, mut out, s)
+        fade_vertices(mut out, start, pen.at, body_alpha)
+    }
+    (pen.at / STRIDE_F32).to_u32()
+}
+
+/// Clip-space HUD stream.
+pub fn build_hud_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
+    let pen = pen_of(s.cam, aspect)
+    draw_hud(mut pen, mut out, s)
+    (pen.at / STRIDE_F32).to_u32()
+}
+
+pub fn current_muzzle(s: State) -> V3 { gun_muzzle(s) }
