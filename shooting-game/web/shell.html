@@ -55,7 +55,7 @@
 "use strict";
 // Platform glue only: the game itself is the embedded WebAssembly.
 const WASM = "__WASM_BASE64__";
-const MAX_VERTS = 30000, VERT_FLOATS = 8;
+const MAX_VERTS = 65536, VERT_FLOATS = 8;
 const FIRE = 1, AIM = 2, SPRINT = 4, JUMP = 8, RELOAD = 16;
 const CROUCH = 32, SWAP = 64, SLOT1 = 128, SLOT2 = 256, SLOT3 = 512;
 const EV_HEIST_END = 1 << 11, EV_HEIST_FAIL = 1 << 12;

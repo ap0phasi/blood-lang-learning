@@ -1,0 +1,326 @@
+namespace shooter
+
+// Tests for mesh_kit.blood. Vertex layout: 8 f32 = [x, y, z, mat, r, g, b, a].
+
+priv fn mkt_finite(data: [f32], count: u64) {
+    for i in 0..count {
+        assert std.f32.is_finite(data[i])
+    }
+}
+
+priv fn mkt_mat(data: [f32], verts: u64, mat: f32, alpha: f32) {
+    for i in 0..verts {
+        let b = i * 8
+        assert std.f32.abs(data[b + 3] - mat) < 0.00001
+        assert std.f32.abs(data[b + 7] - alpha) < 0.00001
+    }
+}
+
+priv fn mkt_color_is(data: [f32], vert: u64, c: V3) -> bool {
+    let b = vert * 8
+    std.f32.abs(data[b + 4] - c.x) < 0.0001
+        && std.f32.abs(data[b + 5] - c.y) < 0.0001
+        && std.f32.abs(data[b + 6] - c.z) < 0.0001
+}
+
+test "mesh kit: plain_box writes 36 vertices with material and alpha" {
+    let buf: Vec<f32> = Vec.filled(400, -9.0)
+    let a = mesh_new_alpha(0, 0.5)
+    assert a.at == 0
+    assert std.f32.abs(a.alpha - 0.5) < 0.000001
+    assert a.mat == 0.0
+    let b = mesh_new_mat(0, 8.0)
+    assert b.at == 0
+    assert std.f32.abs(b.alpha - 1.0) < 0.000001
+    assert b.mat == 8.0
+    let m = Mesh { alpha: 0.5, ..b }
+    let color = v3(0.2, 0.3, 0.4)
+    let top = v3(0.9, 0.8, 0.1)
+    plain_box(mut m, mut buf.items.slice_mut(0, 400), v3(-1.0, -2.0, -3.0), v3(4.0, 5.0, 6.0), color, top)
+    assert m.at == 288
+    assert mesh_vertex_count(m) == 36
+    mkt_finite(buf.view_of(), 288)
+    mkt_mat(buf.view_of(), 36, 8.0, 0.5)
+    for i in 0..36 {
+        let k = i * 8
+        assert buf[k] >= -1.0 && buf[k] <= 4.0
+        assert buf[k + 1] >= -2.0 && buf[k + 1] <= 5.0
+        assert buf[k + 2] >= -3.0 && buf[k + 2] <= 6.0
+    }
+    // First quad is the +Y top face; the bottom quad starts at vertex 6.
+    assert mkt_color_is(buf.view_of(), 0, top)
+    assert mkt_color_is(buf.view_of(), 5, top)
+    assert mkt_color_is(buf.view_of(), 6, color)
+    for i in 288..400 { assert buf[i] == -9.0 }
+}
+
+test "mesh kit: bevel_aabb emits 132 vertices and stays inside the AABB" {
+    let buf: Vec<f32> = Vec.filled(1200, -9.0)
+    let m = mesh_new_mat(0, 3.0)
+    let mn = v3(-1.0, 0.0, -2.0)
+    let mx = v3(3.0, 4.0, 2.0)
+    let color = v3(0.3, 0.3, 0.3)
+    let top = v3(0.4, 0.5, 0.6)
+    bevel_aabb(mut m, mut buf.items.slice_mut(0, 1200), mn, mx, 0.25, color, top)
+    assert m.at == 132 * 8
+    assert mesh_vertex_count(m) == 132
+    mkt_finite(buf.view_of(), 132 * 8)
+    for i in 0..132 {
+        let k = i * 8
+        assert buf[k] >= -1.0001 && buf[k] <= 3.0001
+        assert buf[k + 1] >= -0.0001 && buf[k + 1] <= 4.0001
+        assert buf[k + 2] >= -2.0001 && buf[k + 2] <= 2.0001
+    }
+    mkt_mat(buf.view_of(), 132, 3.0, 1.0)
+
+    let m0 = mesh_new_mat(0, 3.0)
+    let buf0: Vec<f32> = Vec.filled(400, -9.0)
+    bevel_aabb(mut m0, mut buf0.items.slice_mut(0, 400), mn, mx, 0.0, color, top)
+    assert m0.at == 36 * 8
+    let m1 = mesh_new_mat(0, 3.0)
+    let buf1: Vec<f32> = Vec.filled(400, -9.0)
+    bevel_aabb(mut m1, mut buf1.items.slice_mut(0, 400), mn, mx, 0.0049, color, top)
+    assert m1.at == 36 * 8
+
+    // Collapsed axis in bevel_box falls back to a plain box without non-finite output.
+    let mz = mesh_new_mat(0, 3.0)
+    let bufz: Vec<f32> = Vec.filled(600, -9.0)
+    bevel_box(mut mz, mut bufz.items.slice_mut(0, 600), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), 0.2, color, top)
+    assert mz.at > 0
+    mkt_finite(bufz.view_of(), mz.at)
+}
+
+test "mesh kit: prism counts, clamping and gradient colours" {
+    let buf: Vec<f32> = Vec.filled(1200, -9.0)
+    let m = mesh_new_mat(0, 6.0)
+    let c = v3(0.5, 0.25, 0.125)
+    prism(mut m, mut buf.items.slice_mut(0, 1200), v3(0.0, 0.0, 0.0), v3(0.0, 2.0, 0.0), 0.5, 0.3, 0.2, 0.1, 6, c)
+    assert m.at == 72 * 8
+    assert mesh_vertex_count(m) == 72
+    mkt_finite(buf.view_of(), 72 * 8)
+    mkt_mat(buf.view_of(), 72, 6.0, 1.0)
+
+    let mg = mesh_new_mat(0, 6.0)
+    let bg: Vec<f32> = Vec.filled(1200, -9.0)
+    let ca = v3(0.9, 0.1, 0.1)
+    let cb = v3(0.1, 0.2, 0.9)
+    prism_grad(mut mg, mut bg.items.slice_mut(0, 1200), v3(1.0, 0.0, 0.0), v3(1.0, 0.0, 3.0), 0.4, 0.2, 0.4, 0.2, 5, ca, cb)
+    assert mg.at == 60 * 8
+    mkt_finite(bg.view_of(), mg.at)
+    // First side quad uses ca for ring A vertices and cb for ring B vertices.
+    // quad_c emits (a,b,c) then (a,c,d), so the 6 vertices are ca,ca,cb,ca,cb,cb.
+    assert mkt_color_is(bg.view_of(), 0, ca)
+    assert mkt_color_is(bg.view_of(), 1, ca)
+    assert mkt_color_is(bg.view_of(), 2, cb)
+    assert mkt_color_is(bg.view_of(), 3, ca)
+    assert mkt_color_is(bg.view_of(), 4, cb)
+    assert mkt_color_is(bg.view_of(), 5, cb)
+    // Bottom fan uses ca, top fan uses cb.
+    assert mkt_color_is(bg.view_of(), 6, ca)
+    assert mkt_color_is(bg.view_of(), 9, cb)
+    assert !mkt_color_is(bg.view_of(), 0, cb)
+
+    // sides clamped low to 3 and high to 12.
+    let m2 = mesh_new_mat(0, 6.0)
+    let b2: Vec<f32> = Vec.filled(400, -9.0)
+    prism(mut m2, mut b2.items.slice_mut(0, 400), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5, 0.5, 0.5, 0.5, 2, c)
+    assert m2.at == 36 * 8
+    let m12 = mesh_new_mat(0, 6.0)
+    let b12: Vec<f32> = Vec.filled(1600, -9.0)
+    prism(mut m12, mut b12.items.slice_mut(0, 1600), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5, 0.5, 0.5, 0.5, 99, c)
+    assert m12.at == 144 * 8
+    // Zero-length axis stays finite.
+    let mz = mesh_new_mat(0, 6.0)
+    let bz: Vec<f32> = Vec.filled(400, -9.0)
+    prism(mut mz, mut bz.items.slice_mut(0, 400), v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 3.0), 0.5, 0.5, 0.5, 0.5, 4, c)
+    assert mz.at == 48 * 8
+    mkt_finite(bz.view_of(), mz.at)
+}
+
+test "mesh kit: ring8 and loft counts, colours and degenerate ring counts" {
+    let p = ring8(v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), 2.0, 1.0, 0.3)
+    assert p.len() == 8
+    for i in 0..8 {
+        assert std.f32.is_finite(p[i].x) && std.f32.is_finite(p[i].y) && std.f32.is_finite(p[i].z)
+    }
+    assert std.f32.abs(p[0].x - 2.0) < 0.0001
+    assert std.f32.abs(p[0].z + 0.7) < 0.0001
+    assert std.f32.abs(p[1].x - 1.7) < 0.0001
+    assert std.f32.abs(p[1].z + 1.0) < 0.0001
+    // Huge and negative cuts clamp and stay finite and within hw/hd.
+    let pc = ring8(v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), 2.0, 1.0, 50.0)
+    let pn = ring8(v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), 2.0, 1.0, -5.0)
+    for i in 0..8 {
+        assert std.f32.abs(pc[i].x) <= 2.0001 && std.f32.abs(pc[i].z) <= 1.0001
+        assert std.f32.abs(pn[i].x) <= 2.0001 && std.f32.abs(pn[i].z) <= 1.0001
+        assert std.f32.is_finite(pc[i].x) && std.f32.is_finite(pn[i].x)
+    }
+
+    let c0 = v3(0.1, 0.2, 0.3)
+    let c1 = v3(0.4, 0.5, 0.6)
+    let c2 = v3(0.7, 0.8, 0.9)
+    let c3 = v3(1.0, 0.9, 0.8)
+    let rings: Vec<Ring> = [
+        Ring { y: 0.0, hw: 1.0, hd: 0.5, cut: 0.1, color: c0 },
+        Ring { y: 1.0, hw: 1.2, hd: 0.6, cut: 0.15, color: c1 },
+        Ring { y: 2.0, hw: 0.8, hd: 0.4, cut: 0.08, color: c2 },
+        Ring { y: 3.0, hw: 0.5, hd: 0.25, cut: 0.05, color: c3 },
+    ]
+    let buf: Vec<f32> = Vec.filled(2000, -9.0)
+    let m = mesh_new_mat(0, 5.0)
+    loft(mut m, mut buf.items.slice_mut(0, 2000), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0), rings)
+    assert m.at == 192 * 8
+    assert mesh_vertex_count(m) == 192
+    mkt_finite(buf.view_of(), 192 * 8)
+    mkt_mat(buf.view_of(), 192, 5.0, 1.0)
+    // First side quad of segment 0: ring c0 verts then ring c1 verts.
+    assert mkt_color_is(buf.view_of(), 0, c0)
+    assert mkt_color_is(buf.view_of(), 1, c0)
+    assert mkt_color_is(buf.view_of(), 2, c1)
+    assert mkt_color_is(buf.view_of(), 3, c0)
+    assert mkt_color_is(buf.view_of(), 4, c1)
+    assert mkt_color_is(buf.view_of(), 5, c1)
+    assert !mkt_color_is(buf.view_of(), 0, c1)
+    // Side quads = 3 segments * 8 quads * 6 verts = 144. Caps interleave per fan
+    // step: bottom tri at 144..146 (c0), top tri at 147..149 (c3). Bottom cap at 168 too.
+    assert mkt_color_is(buf.view_of(), 144, c0)
+    assert mkt_color_is(buf.view_of(), 147, c3)
+    assert mkt_color_is(buf.view_of(), 168, c0)
+    // Coordinates of the first loft quad stay within the first ring's extents.
+    for i in 0..6 {
+        let k = i * 8
+        assert buf[k] >= -1.0001 && buf[k] <= 1.2001
+        assert buf[k + 1] >= -0.0001 && buf[k + 1] <= 1.0001
+        assert buf[k + 2] >= -0.6001 && buf[k + 2] <= 0.6001
+    }
+
+    // A single ring emits nothing.
+    let one: Vec<Ring> = [Ring { y: 0.0, hw: 1.0, hd: 1.0, cut: 0.1, color: c0 }]
+    let b1: Vec<f32> = Vec.filled(200, -9.0)
+    let m1 = mesh_new_mat(0, 5.0)
+    loft(mut m1, mut b1.items.slice_mut(0, 200), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0), one)
+    assert m1.at == 0
+}
+
+test "mesh kit: icosa and wheel emit finite complete triangles" {
+    let buf: Vec<f32> = Vec.filled(1600, -9.0)
+    let m = mesh_new_mat(0, 4.0)
+    let c = v3(0.3, 0.6, 0.4)
+    icosa(mut m, mut buf.items.slice_mut(0, 1600), v3(1.0, 2.0, 3.0), 0.5, 0.7, 0.4, 0.6, c)
+    assert m.at == 60 * 8
+    assert mesh_vertex_count(m) == 60
+    mkt_finite(buf.view_of(), m.at)
+    mkt_mat(buf.view_of(), 60, 4.0, 1.0)
+    for i in 0..60 {
+        let k = i * 8
+        assert std.f32.abs(buf[k] - 1.0) <= 0.7001
+        assert std.f32.abs(buf[k + 1] - 2.0) <= 0.7001
+        assert std.f32.abs(buf[k + 2] - 3.0) <= 0.7001
+        assert mkt_color_is(buf.view_of(), i, c)
+    }
+
+    let bw: Vec<f32> = Vec.filled(3200, -9.0)
+    let mw = mesh_new_mat(0, 2.0)
+    wheel(mut mw, mut bw.items.slice_mut(0, 3200), v3(0.0, 0.5, 0.0), v3(1.0, 0.0, 0.0), 0.4, 0.25, v3(0.1, 0.1, 0.1), v3(0.7, 0.7, 0.75))
+    assert mw.at > 0
+    assert mw.at % 8 == 0
+    assert mesh_vertex_count(mw) % 3 == 0
+    assert mesh_vertex_count(mw) == 384
+    mkt_finite(bw.view_of(), mw.at)
+    mkt_mat(bw.view_of(), mesh_vertex_count(mw), 2.0, 1.0)
+
+    // Zero axis is handled without non-finite output.
+    let bz: Vec<f32> = Vec.filled(3200, -9.0)
+    let mz = mesh_new_mat(0, 2.0)
+    wheel(mut mz, mut bz.items.slice_mut(0, 3200), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), 0.4, 0.25, v3(0.1, 0.1, 0.1), v3(0.7, 0.7, 0.75))
+    assert mz.at == 384 * 8
+    mkt_finite(bz.view_of(), mz.at)
+}
+
+test "mesh kit: capacity safety drops whole triangles and leaves tail untouched" {
+    let buf: Vec<f32> = Vec.filled(60, -7.0)
+    let m = mesh_new(0)
+    let c = v3(1.0, 1.0, 1.0)
+    tri_c(mut m, mut buf.items.slice_mut(0, 48), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), c, c, c)
+    tri_c(mut m, mut buf.items.slice_mut(0, 48), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), c, c, c)
+    assert m.at == 48
+    // Third triangle is dropped whole.
+    tri_c(mut m, mut buf.items.slice_mut(0, 48), v3(2.0, 0.0, 0.0), v3(3.0, 0.0, 0.0), v3(2.0, 1.0, 0.0), c, c, c)
+    assert m.at == 48
+    assert mesh_vertex_count(m) == 6
+    mkt_finite(buf.view_of(), 48)
+    for i in 48..60 { assert buf[i] == -7.0 }
+
+    // Odd-sized buffer (23 floats) accepts nothing.
+    let b23: Vec<f32> = Vec.filled(30, -7.0)
+    let m23 = mesh_new(0)
+    tri_c(mut m23, mut b23.items.slice_mut(0, 23), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), c, c, c)
+    assert m23.at == 0
+    for i in 0..30 { assert b23[i] == -7.0 }
+
+    // Near the end: only 1 float free cannot fit a vertex.
+    let b25: Vec<f32> = Vec.filled(25, -7.0)
+    let m25 = mesh_new(24)
+    tri_c(mut m25, mut b25.items.slice_mut(0, 25), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), c, c, c)
+    assert m25.at == 24
+    assert b25[24] == -7.0
+
+    // Quad across a boundary: first triangle fits, second is dropped whole.
+    let bq: Vec<f32> = Vec.filled(40, -7.0)
+    let mq = mesh_new(0)
+    quad_c(mut mq, mut bq.items.slice_mut(0, 24), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), c, c, c, c)
+    assert mq.at == 24
+    assert mesh_vertex_count(mq) == 3
+}
+
+test "mesh kit: sequential primitive calls accumulate m.at in the caller" {
+    let buf: Vec<f32> = Vec.filled(2000, 0.0)
+    let m = mesh_new(0)
+    let c = v3(0.5, 0.5, 0.5)
+    m.tri(mut buf.items.slice_mut(0, 2000), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), c)
+    assert m.at == 24
+    m.quad(mut buf.items.slice_mut(0, 2000), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), c)
+    assert m.at == 24 + 48
+    plain_box(mut m, mut buf.items.slice_mut(0, 2000), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), c, c)
+    assert m.at == 24 + 48 + 288
+    prism(mut m, mut buf.items.slice_mut(0, 2000), v3(0.0, 0.0, 0.0), v3(0.0, 2.0, 0.0), 0.5, 0.5, 0.5, 0.5, 3, c)
+    assert m.at == 24 + 48 + 288 + 36 * 8
+    assert mesh_vertex_count(m) == 3 + 6 + 36 + 36
+    // Earlier vertices are untouched by later calls.
+    assert buf[0] == 0.0 && buf[1] == 0.0 && buf[2] == 0.0
+    mkt_finite(buf.view_of(), m.at)
+}
+
+test "mesh kit: material and alpha propagate through quad_c, prism, loft and icosa" {
+    let buf: Vec<f32> = Vec.filled(1800, 0.0)
+    let base = mesh_new_mat(0, 7.0)
+    let m = Mesh { alpha: 0.37, ..base }
+    let c = v3(0.2, 0.4, 0.6)
+    let d = v3(0.6, 0.4, 0.2)
+    quad_c(mut m, mut buf.items.slice_mut(0, 1800), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), c, c, d, d)
+    assert m.at == 6 * 8
+    prism(mut m, mut buf.items.slice_mut(0, 1800), v3(0.0, 0.0, 0.0), v3(0.0, 2.0, 0.0), 0.5, 0.5, 0.4, 0.4, 4, c)
+    assert m.at == (6 + 48) * 8
+    let rings: Vec<Ring> = [
+        Ring { y: 0.0, hw: 0.5, hd: 0.5, cut: 0.1, color: c },
+        Ring { y: 1.0, hw: 0.6, hd: 0.4, cut: 0.1, color: d },
+    ]
+    loft(mut m, mut buf.items.slice_mut(0, 1800), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0), rings)
+    assert m.at == (6 + 48 + 96) * 8
+    icosa(mut m, mut buf.items.slice_mut(0, 1800), v3(0.0, 0.0, 0.0), 0.5, 0.5, 0.5, 0.0, c)
+    assert m.at == (6 + 48 + 96 + 60) * 8
+    let verts = mesh_vertex_count(m)
+    assert verts == 210
+    assert std.f32.abs(m.mat - 7.0) < 0.00001 && std.f32.abs(m.alpha - 0.37) < 0.00001
+    mkt_finite(buf.view_of(), m.at)
+    mkt_mat(buf.view_of(), verts, 7.0, 0.37)
+    // quad_c per-corner colours landed correctly.
+    assert mkt_color_is(buf.view_of(), 0, c)
+    assert mkt_color_is(buf.view_of(), 2, d)
+    // Prism first vertex still carries mat 7 and alpha 0.37.
+    assert std.f32.abs(buf[48 + 3] - 7.0) < 0.00001
+    assert std.f32.abs(buf[48 + 7] - 0.37) < 0.00001
+}
+
+
+

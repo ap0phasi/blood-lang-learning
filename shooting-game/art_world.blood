@@ -1,0 +1,1420 @@
+namespace shooter
+
+// Faceted low-poly world art pass for the static GPU stream.
+// Appends restyled collision solids plus render-only trim, props, paint and
+// light fixtures to the 8-float world vertex stream (mesh_kit primitives).
+// Collision solids themselves are never modified.
+
+priv const AW_K_OTHER: u32 = 0
+priv const AW_K_WALL: u32 = 1
+priv const AW_K_STUCCO: u32 = 2
+priv const AW_K_PARTITION: u32 = 3
+priv const AW_K_SLAB: u32 = 4
+priv const AW_K_ROOF: u32 = 5
+priv const AW_K_WOOD: u32 = 6
+priv const AW_K_OLIVE: u32 = 7
+priv const AW_K_SAND: u32 = 8
+priv const AW_K_RUST: u32 = 9
+priv const AW_K_SLATE: u32 = 10
+priv const AW_K_GOLD: u32 = 11
+priv const AW_K_CAR: u32 = 12
+priv const AW_K_VAN: u32 = 13
+priv const AW_K_CONTAINER: u32 = 14
+priv const AW_K_HEDGE: u32 = 15
+priv const AW_K_SHED: u32 = 16
+priv const AW_K_SHED_C: u32 = 17
+priv const AW_K_SHED_D: u32 = 18
+priv const AW_K_TRUCK: u32 = 19
+priv const AW_K_VENT: u32 = 20
+priv const AW_K_CLOTH: u32 = 21
+
+priv fn aw_near(a: V3, b: V3) -> bool {
+    std.f32.abs(a.x - b.x) < 0.035
+        && std.f32.abs(a.y - b.y) < 0.035
+        && std.f32.abs(a.z - b.z) < 0.035
+}
+
+priv fn aw_heist_kind(c: V3) -> u32 {
+    if aw_near(c, v3(0.44, 0.44, 0.46)) { AW_K_WALL }
+    else if aw_near(c, v3(0.86, 0.80, 0.66)) { AW_K_STUCCO }
+    else if aw_near(c, v3(0.70, 0.59, 0.46)) { AW_K_PARTITION }
+    else if aw_near(c, v3(0.62, 0.40, 0.28)) { AW_K_SLAB }
+    else if aw_near(c, v3(0.22, 0.20, 0.24)) { AW_K_ROOF }
+    else if aw_near(c, v3(0.50, 0.36, 0.22)) { AW_K_WOOD }
+    else if aw_near(c, v3(0.36, 0.40, 0.25)) { AW_K_OLIVE }
+    else if aw_near(c, v3(0.64, 0.57, 0.40)) { AW_K_SAND }
+    else if aw_near(c, v3(0.58, 0.31, 0.22)) { AW_K_RUST }
+    else if aw_near(c, v3(0.27, 0.34, 0.43)) { AW_K_SLATE }
+    else if aw_near(c, v3(0.90, 0.72, 0.20)) { AW_K_GOLD }
+    else if aw_near(c, v3(0.62, 0.18, 0.18)) { AW_K_CAR }
+    else if aw_near(c, v3(0.20, 0.30, 0.48)) { AW_K_VAN }
+    else if aw_near(c, v3(0.20, 0.45, 0.38)) { AW_K_CONTAINER }
+    else if aw_near(c, v3(0.20, 0.42, 0.20)) { AW_K_HEDGE }
+    else if aw_near(c, v3(0.55, 0.42, 0.28)) { AW_K_SHED }
+    else if aw_near(c, v3(0.30, 0.38, 0.36)) { AW_K_SHED_C }
+    else if aw_near(c, v3(0.34, 0.40, 0.50)) { AW_K_SHED_D }
+    else if aw_near(c, v3(0.48, 0.42, 0.20)) { AW_K_TRUCK }
+    else if aw_near(c, v3(0.40, 0.42, 0.45)) { AW_K_VENT }
+    else if aw_near(c, v3(0.45, 0.34, 0.38)) { AW_K_CLOTH }
+    else { AW_K_OTHER }
+}
+
+/// Surface material ID for a heist palette colour.
+priv fn aw_heist_mat(k: u32) -> f32 {
+    if k == AW_K_WALL || k == AW_K_ROOF { 0.0 }
+    else if k == AW_K_STUCCO || k == AW_K_PARTITION || k == AW_K_SAND || k == AW_K_TRUCK { 9.0 }
+    else if k == AW_K_SLAB || k == AW_K_OLIVE || k == AW_K_HEDGE { 3.0 }
+    else if k == AW_K_WOOD || k == AW_K_RUST || k == AW_K_SHED { 1.0 }
+    else if k == AW_K_CLOTH { 5.0 }
+    else { 2.0 }
+}
+
+/// Old draw_solids material heuristic for generic/arena solids.
+priv fn aw_generic_mat(c: V3) -> f32 {
+    let hi = std.f32.max(c.x, std.f32.max(c.y, c.z))
+    let lo = std.f32.min(c.x, std.f32.min(c.y, c.z))
+    if c.x > 0.5 && c.y < 0.3 && c.z < 0.3 {
+        2.0
+    } else if c.y > c.x * 1.15 && c.y > c.z * 1.15 {
+        3.0
+    } else if (c.y > c.x * 1.5 && c.z > c.x * 1.5) || (c.z > c.x * 1.12 && c.z > c.y * 1.04) {
+        2.0
+    } else if c.x > c.y * 1.22 && c.y > c.z * 1.14 && c.z < c.y {
+        1.0
+    } else if c.x > c.y * 1.12 && c.z > c.y * 1.04 && c.y < 0.46 {
+        5.0
+    } else if hi - lo < 0.09 {
+        0.0
+    } else {
+        9.0
+    }
+}
+
+priv fn aw_lighten(c: V3, t: f32) -> V3 { lerp(c, v3(1.0, 1.0, 1.0), t) }
+
+priv fn aw_darken(c: V3, k: f32) -> V3 { scale(c, k) }
+
+// ---------------------------------------------------------------------------
+// Primitive helpers that set the material before writing.
+// ---------------------------------------------------------------------------
+
+priv fn aw_plain(mut m: Mesh, mut out: [f32], mat: f32, min: V3, max: V3, color: V3, top: V3) {
+    m.mat = mat
+    plain_box(mut m, mut out, min, max, color, top)
+}
+
+priv fn aw_bevel(mut m: Mesh, mut out: [f32], mat: f32, min: V3, max: V3, bevel: f32, color: V3, top: V3) {
+    m.mat = mat
+    bevel_aabb(mut m, mut out, min, max, bevel, color, top)
+}
+
+priv fn aw_prism(mut m: Mesh, mut out: [f32], mat: f32, a: V3, b: V3, ra: f32, rb: f32, sides: u64, color: V3) {
+    m.mat = mat
+    prism(mut m, mut out, a, b, ra, ra, rb, rb, sides, color)
+}
+
+priv fn aw_ico(mut m: Mesh, mut out: [f32], mat: f32, centre: V3, rx: f32, ry: f32, rz: f32, yaw: f32, color: V3) {
+    m.mat = mat
+    icosa(mut m, mut out, centre, rx, ry, rz, yaw, color)
+}
+
+priv fn aw_wheel(mut m: Mesh, mut out: [f32], centre: V3, axis: V3, radius: f32, width: f32, tire: V3, rim: V3) {
+    m.mat = 2.0
+    wheel(mut m, mut out, centre, axis, radius, width, tire, rim)
+}
+
+/// General oriented box with six outward faces.
+priv fn aw_obox(mut m: Mesh, mut out: [f32], mat: f32, c: V3, ax: V3, ay: V3, az: V3, color: V3, top: V3) {
+    m.mat = mat
+    let p000 = sub(sub(sub(c, ax), ay), az)
+    let p100 = sub(sub(add(c, ax), ay), az)
+    let p010 = sub(add(sub(c, ax), ay), az)
+    let p110 = sub(add(add(c, ax), ay), az)
+    let p001 = sub(add(sub(c, ax), ay), az)
+    let p101 = sub(add(add(c, ax), ay), az)
+    let p011 = add(add(sub(c, ax), ay), az)
+    let p111 = add(add(add(c, ax), ay), az)
+    m.quad(mut out, p011, p111, p110, p010, top)
+    m.quad(mut out, p000, p100, p101, p001, color)
+    m.quad(mut out, p001, p101, p111, p011, color)
+    m.quad(mut out, p100, p000, p010, p110, color)
+    m.quad(mut out, p101, p100, p110, p111, color)
+    m.quad(mut out, p000, p001, p011, p010, color)
+}
+
+/// Flat axis-aligned ground quad at height y with material 8.
+priv fn flat_quad(mut m: Mesh, mut out: [f32], x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: V3) {
+    m.mat = 8.0
+    m.quad(mut out, v3(x0, y, z0), v3(x1, y, z0), v3(x1, y, z1), v3(x0, y, z1), color)
+}
+
+/// Flat oriented ground quad at height y with material 8.
+priv fn aw_flat_quad_o(
+    mut m: Mesh,
+    mut out: [f32],
+    cx: f32,
+    cz: f32,
+    ux: f32,
+    uz: f32,
+    half_l: f32,
+    half_w: f32,
+    y: f32,
+    color: V3,
+) {
+    let px = 0.0 - uz
+    let pz = ux
+    let a = v3(cx - ux * half_l - px * half_w, y, cz - uz * half_l - pz * half_w)
+    let b = v3(cx + ux * half_l - px * half_w, y, cz + uz * half_l - pz * half_w)
+    let c = v3(cx + ux * half_l + px * half_w, y, cz + uz * half_l + pz * half_w)
+    let d = v3(cx - ux * half_l + px * half_w, y, cz - uz * half_l + pz * half_w)
+    m.mat = 8.0
+    m.quad(mut out, a, b, c, d, color)
+}
+
+// ---------------------------------------------------------------------------
+// Heist special solid styles
+// ---------------------------------------------------------------------------
+
+/// Faceted foliage blobs along the longer horizontal axis.
+priv fn aw_blob_cluster(mut m: Mesh, mut out: [f32], b: Solid) {
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    let long_x = dx >= dz
+    let long_len = if long_x { dx } else { dz }
+    let cross_half = (if long_x { dz } else { dx }) * 0.5
+    let n = clampf(std.f32.round(long_len / 0.6), 3.0, 7.0).to_u32_sat().to_u64()
+    let light = aw_lighten(b.color, 0.16)
+    let dark = aw_darken(b.color, 0.80)
+    let cross_r = clampf(cross_half * 1.25, 0.42, 0.62)
+    for i in 0..n {
+        let t = (i.to_f32() + 0.5) / n.to_f32()
+        let along = if long_x { b.min.x + dx * t } else { b.min.z + dz * t }
+        let off: f32 = if i % 2 == 0 { 0.05 } else { 0.0 - 0.05 }
+        let cx = if long_x { along } else { (b.min.x + b.max.x) * 0.5 + off }
+        let cz = if long_x { (b.min.z + b.max.z) * 0.5 + off } else { along }
+        let cy = b.min.y + 0.45 * dy
+        let long_r = 0.56 + 0.12 * (i % 2).to_f32()
+        let ry = 0.44 + 0.10 * (i % 2).to_f32()
+        let cc = if i % 2 == 0 { light } else { dark }
+        let rx = if long_x { long_r } else { cross_r }
+        let rz = if long_x { cross_r } else { long_r }
+        aw_ico(mut m, mut out, 3.0, v3(cx, cy, cz), rx, ry, rz, i.to_f32() * 1.1, cc)
+    }
+}
+
+/// Low olive planter: beveled planter box for the lower half and 2-4 blobs on top.
+priv fn aw_olive_planter(mut m: Mesh, mut out: [f32], b: Solid) {
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    let planter = v3(0.34, 0.29, 0.23)
+    let split = b.min.y + 0.5 * dy
+    let bv = clampf(std.f32.min(dx, std.f32.min(0.5 * dy, dz)) * 0.12, 0.02, 0.06)
+    aw_bevel(
+        mut m,
+        mut out,
+        1.0,
+        v3(b.min.x, b.min.y, b.min.z),
+        v3(b.max.x, split, b.max.z),
+        bv,
+        planter,
+        aw_lighten(planter, 0.12),
+    )
+    let long_x = dx >= dz
+    let long_len = if long_x { dx } else { dz }
+    let cross_half = (if long_x { dz } else { dx }) * 0.5
+    let n = clampf(std.f32.round(long_len / 0.9), 2.0, 4.0).to_u32_sat().to_u64()
+    let light = aw_lighten(b.color, 0.16)
+    let dark = aw_darken(b.color, 0.80)
+    let cross_r = clampf(cross_half * 1.2, 0.35, 0.58)
+    let ry = 0.38 * dy
+    let cy = b.min.y + 0.62 * dy
+    for i in 0..n {
+        let t = (i.to_f32() + 0.5) / n.to_f32()
+        let along = if long_x { b.min.x + dx * t } else { b.min.z + dz * t }
+        let cx = if long_x { along } else { (b.min.x + b.max.x) * 0.5 }
+        let cz = if long_x { (b.min.z + b.max.z) * 0.5 } else { along }
+        let long_r = 0.50 + 0.12 * (i % 2).to_f32()
+        let rx = if long_x { long_r } else { cross_r }
+        let rz = if long_x { cross_r } else { long_r }
+        let cc = if i % 2 == 0 { light } else { dark }
+        aw_ico(mut m, mut out, 3.0, v3(cx, cy, cz), rx, ry, rz, i.to_f32() * 1.3, cc)
+    }
+}
+
+priv fn aw_car(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    let x0 = b.min.x
+    let x1 = b.max.x
+    let y0 = b.min.y
+    let z0 = b.min.z
+    let z1 = b.max.z
+    let cx = (x0 + x1) * 0.5
+    let cz = (z0 + z1) * 0.5
+    let hx = (x1 - x0) * 0.5
+    let hz = (z1 - z0) * 0.5
+    let glass = v3(0.08, 0.11, 0.14)
+    let dark = v3(0.12, 0.12, 0.13)
+    let pale = v3(1.0, 0.90, 0.68)
+    let red = v3(0.80, 0.10, 0.08)
+    let tire = v3(0.055, 0.055, 0.06)
+    let rim = v3(0.42, 0.44, 0.47)
+
+    aw_bevel(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 + 0.06, y0 + 0.30, z0 + 0.06),
+        v3(x1 - 0.06, y0 + 0.92, z1 - 0.06),
+        0.12,
+        col,
+        aw_lighten(col, 0.10),
+    )
+    m.mat = 2.0
+    let cabin: Vec<Ring> = [
+        Ring { y: 0.0, hw: hx * 0.58, hd: hz * 0.80, cut: 0.22, color: glass },
+        Ring { y: 0.27, hw: hx * 0.42, hd: hz * 0.62, cut: 0.18, color: glass },
+        Ring { y: 0.36, hw: hx * 0.39, hd: hz * 0.57, cut: 0.16, color: aw_lighten(col, 0.04) },
+    ]
+    loft(
+        mut m,
+        mut out,
+        v3(cx, y0 + 0.86, cz),
+        v3(1.0, 0.0, 0.0),
+        v3(0.0, 0.0, 1.0),
+        v3(0.0, 1.0, 0.0),
+        cabin,
+    )
+    let wx = hx * 0.62
+    let wz = hz - 0.02
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = if sx == 0 { cx + wx } else { cx - wx }
+            let z = if sz == 0 { cz + wz } else { cz - wz }
+            aw_wheel(mut m, mut out, v3(x, y0 + 0.30, z), v3(0.0, 0.0, 1.0), 0.31, 0.20, tire, rim)
+        }
+    }
+    // Bumpers.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 - 0.06, y0 + 0.36, z0 + 0.10),
+        v3(x0 + 0.08, y0 + 0.56, z1 - 0.10),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.08, y0 + 0.36, z0 + 0.10),
+        v3(x1 + 0.06, y0 + 0.56, z1 - 0.10),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    // Headlights at +X, tail lights at -X.
+    for k in 0..2 {
+        let zc = if k == 0 { cz + hz * 0.60 } else { cz - hz * 0.60 }
+        aw_plain(
+            mut m,
+            mut out,
+            7.0,
+            v3(x1, y0 + 0.64, zc - 0.16),
+            v3(x1 + 0.035, y0 + 0.78, zc + 0.16),
+            pale,
+            pale,
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            8.0,
+            v3(x0 - 0.035, y0 + 0.64, zc - 0.15),
+            v3(x0, y0 + 0.78, zc + 0.15),
+            red,
+            red,
+        )
+    }
+}
+
+priv fn aw_van(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    let x0 = b.min.x
+    let x1 = b.max.x
+    let y0 = b.min.y
+    let z0 = b.min.z
+    let z1 = b.max.z
+    let cx = (x0 + x1) * 0.5
+    let cz = (z0 + z1) * 0.5
+    let hx = (x1 - x0) * 0.5
+    let hz = (z1 - z0) * 0.5
+    let glass = v3(0.08, 0.11, 0.14)
+    let dark = v3(0.12, 0.12, 0.13)
+    let pale = v3(1.0, 0.90, 0.68)
+    let red = v3(0.80, 0.10, 0.08)
+    let tire = v3(0.055, 0.055, 0.06)
+    let rim = v3(0.42, 0.44, 0.47)
+
+    aw_bevel(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 + 0.05, y0 + 0.38, z0 + 0.05),
+        v3(x1 - 0.05, y0 + 1.82, z1 - 0.05),
+        0.12,
+        col,
+        aw_lighten(col, 0.10),
+    )
+    // Windshield on the -Z front upper face.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(cx - hx * 0.70, y0 + 1.20, z0 - 0.03),
+        v3(cx + hx * 0.70, y0 + 1.66, z0 + 0.05),
+        glass,
+        glass,
+    )
+    // Dark side window bands near the front.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 - 0.03, y0 + 1.20, z0 + 0.12),
+        v3(x0 + 0.05, y0 + 1.66, z0 + 0.95),
+        glass,
+        glass,
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.05, y0 + 1.20, z0 + 0.12),
+        v3(x1 + 0.03, y0 + 1.66, z0 + 0.95),
+        glass,
+        glass,
+    )
+    // Roof rack rails.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(cx - hx * 0.60 - 0.03, y0 + 1.84, z0 + 0.55),
+        v3(cx - hx * 0.60 + 0.03, y0 + 1.92, z1 - 0.55),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(cx + hx * 0.60 - 0.03, y0 + 1.84, z0 + 0.55),
+        v3(cx + hx * 0.60 + 0.03, y0 + 1.92, z1 - 0.55),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    let wz = hz * 0.60
+    let wx = hx - 0.02
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = if sx == 0 { cx + wx } else { cx - wx }
+            let z = if sz == 0 { cz + wz } else { cz - wz }
+            aw_wheel(mut m, mut out, v3(x, y0 + 0.36, z), v3(1.0, 0.0, 0.0), 0.36, 0.22, tire, rim)
+        }
+    }
+    // Bumpers at +-Z ends.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 + 0.10, y0 + 0.42, z0 - 0.06),
+        v3(x1 - 0.10, y0 + 0.58, z0 + 0.08),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 + 0.10, y0 + 0.42, z1 - 0.08),
+        v3(x1 - 0.10, y0 + 0.58, z1 + 0.06),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    for k in 0..2 {
+        let xc = if k == 0 { cx + hx * 0.62 } else { cx - hx * 0.62 }
+        aw_plain(
+            mut m,
+            mut out,
+            7.0,
+            v3(xc - 0.16, y0 + 0.72, z0 - 0.035),
+            v3(xc + 0.16, y0 + 0.88, z0 + 0.05),
+            pale,
+            pale,
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            8.0,
+            v3(xc - 0.15, y0 + 0.72, z1 - 0.05),
+            v3(xc + 0.15, y0 + 0.88, z1 + 0.035),
+            red,
+            red,
+        )
+    }
+}
+
+priv fn aw_truck(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    let x0 = b.min.x
+    let x1 = b.max.x
+    let y0 = b.min.y
+    let z0 = b.min.z
+    let z1 = b.max.z
+    let cx = (x0 + x1) * 0.5
+    let cz = (z0 + z1) * 0.5
+    let hz = (z1 - z0) * 0.5
+    let glass = v3(0.08, 0.11, 0.14)
+    let dark = v3(0.12, 0.12, 0.13)
+    let pale = v3(1.0, 0.90, 0.68)
+    let tire = v3(0.055, 0.055, 0.06)
+    let rim = v3(0.42, 0.44, 0.47)
+
+    // Cargo box.
+    aw_bevel(
+        mut m,
+        mut out,
+        9.0,
+        v3(x0, y0 + 0.78, z0 + 0.04),
+        v3(x1 - 1.15, y0 + 2.30, z1 - 0.04),
+        0.07,
+        col,
+        aw_lighten(col, 0.10),
+    )
+    // Cab lower at the +X end.
+    aw_bevel(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.98, y0 + 0.35, z0 + 0.10),
+        v3(x1 - 0.02, y0 + 1.62, z1 - 0.10),
+        0.10,
+        aw_darken(col, 0.88),
+        aw_lighten(col, 0.08),
+    )
+    // Dark windshield on the +X face near the top.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.06, y0 + 1.26, cz - hz * 0.62),
+        v3(x1 + 0.03, y0 + 1.58, cz + hz * 0.62),
+        glass,
+        glass,
+    )
+    // Side glass.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.88, y0 + 1.20, z0 + 0.06),
+        v3(x1 - 0.30, y0 + 1.54, z0 + 0.13),
+        glass,
+        glass,
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.88, y0 + 1.20, z1 - 0.13),
+        v3(x1 - 0.30, y0 + 1.54, z1 - 0.06),
+        glass,
+        glass,
+    )
+    // Bumpers.
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x0 - 0.06, y0 + 0.52, z0 + 0.12),
+        v3(x0 + 0.08, y0 + 0.70, z1 - 0.12),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        2.0,
+        v3(x1 - 0.08, y0 + 0.42, z0 + 0.14),
+        v3(x1 + 0.06, y0 + 0.60, z1 - 0.14),
+        dark,
+        aw_lighten(dark, 0.12),
+    )
+    // Six wheels (axis Z) at front, mid and rear.
+    let wz = hz - 0.04
+    for k in 0..3 {
+        let x = if k == 0 { x0 + 0.9 } else if k == 1 { cx } else { x1 - 0.9 }
+        aw_wheel(mut m, mut out, v3(x, y0 + 0.43, cz + wz), v3(0.0, 0.0, 1.0), 0.43, 0.24, tire, rim)
+        aw_wheel(mut m, mut out, v3(x, y0 + 0.43, cz - wz), v3(0.0, 0.0, 1.0), 0.43, 0.24, tire, rim)
+    }
+    // Headlights at +X.
+    for k in 0..2 {
+        let zc = if k == 0 { cz + hz * 0.58 } else { cz - hz * 0.58 }
+        aw_plain(
+            mut m,
+            mut out,
+            7.0,
+            v3(x1 - 0.02, y0 + 0.78, zc - 0.17),
+            v3(x1 + 0.045, y0 + 0.94, zc + 0.17),
+            pale,
+            pale,
+        )
+    }
+    // Rear roll-up door strips on the -X end.
+    let strip = aw_darken(col, 0.62)
+    aw_plain(
+        mut m,
+        mut out,
+        9.0,
+        v3(x0 - 0.03, y0 + 1.14, z0 + 0.35),
+        v3(x0 + 0.03, y0 + 1.22, z1 - 0.35),
+        strip,
+        strip,
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        9.0,
+        v3(x0 - 0.03, y0 + 1.74, z0 + 0.35),
+        v3(x0 + 0.03, y0 + 1.82, z1 - 0.35),
+        strip,
+        strip,
+    )
+}
+
+priv fn aw_container(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    let x0 = b.min.x
+    let x1 = b.max.x
+    let y0 = b.min.y
+    let y1 = b.max.y
+    let z0 = b.min.z
+    let z1 = b.max.z
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let dz = z1 - z0
+    let cx = (x0 + x1) * 0.5
+    let dark = aw_darken(col, 0.60)
+    let light = aw_lighten(col, 0.16)
+
+    aw_bevel(mut m, mut out, 2.0, b.min, b.max, 0.05, col, aw_lighten(col, 0.10))
+    let rib_t: f32 = 0.025
+    let long_z = dz >= dx
+    if long_z {
+        let count = std.f32.floor((dz - 0.9) / 0.6).to_u32_sat().to_u64()
+        let span = count.to_f32() * 0.6
+        let start = z0 + (dz - span) * 0.5
+        for i in 0..count {
+            let zc = start + (i.to_f32() + 0.5) * 0.6
+            let c = if i % 2 == 0 { dark } else { light }
+            aw_plain(
+                mut m,
+                mut out,
+                2.0,
+                v3(x0 - rib_t, y0 + 0.14, zc - 0.06),
+                v3(x0 + 0.02, y1 - 0.14, zc + 0.06),
+                c,
+                c,
+            )
+            aw_plain(
+                mut m,
+                mut out,
+                2.0,
+                v3(x1 - 0.02, y0 + 0.14, zc - 0.06),
+                v3(x1 + rib_t, y1 - 0.14, zc + 0.06),
+                c,
+                c,
+            )
+        }
+    } else {
+        let count = std.f32.floor((dx - 0.9) / 0.6).to_u32_sat().to_u64()
+        let span = count.to_f32() * 0.6
+        let start = x0 + (dx - span) * 0.5
+        for i in 0..count {
+            let xc = start + (i.to_f32() + 0.5) * 0.6
+            let c = if i % 2 == 0 { dark } else { light }
+            aw_plain(
+                mut m,
+                mut out,
+                2.0,
+                v3(xc - 0.06, y0 + 0.14, z0 - rib_t),
+                v3(xc + 0.06, y1 - 0.14, z0 + 0.02),
+                c,
+                c,
+            )
+            aw_plain(
+                mut m,
+                mut out,
+                2.0,
+                v3(xc - 0.06, y0 + 0.14, z1 - 0.02),
+                v3(xc + 0.06, y1 - 0.14, z1 + rib_t),
+                c,
+                c,
+            )
+        }
+    }
+    // Four dark corner posts.
+    let post = aw_darken(col, 0.55)
+    let pw: f32 = 0.14
+    aw_plain(mut m, mut out, 2.0, v3(x0 - 0.015, y0, z0 - 0.015), v3(x0 + pw, y1, z0 + pw), post, post)
+    aw_plain(mut m, mut out, 2.0, v3(x1 - pw, y0, z0 - 0.015), v3(x1 + 0.015, y1, z0 + pw), post, post)
+    aw_plain(mut m, mut out, 2.0, v3(x0 - 0.015, y0, z1 - pw), v3(x0 + pw, y1, z1 + 0.015), post, post)
+    aw_plain(mut m, mut out, 2.0, v3(x1 - pw, y0, z1 - pw), v3(x1 + 0.015, y1, z1 + 0.015), post, post)
+    // Top rails.
+    let rail = aw_darken(col, 0.72)
+    let ry0 = y1 - 0.12
+    let ry1 = y1 + 0.02
+    aw_plain(mut m, mut out, 2.0, v3(x0 - 0.03, ry0, z0), v3(x0 + 0.10, ry1, z1), rail, rail)
+    aw_plain(mut m, mut out, 2.0, v3(x1 - 0.10, ry0, z0), v3(x1 + 0.03, ry1, z1), rail, rail)
+    aw_plain(mut m, mut out, 2.0, v3(x0 + 0.10, ry0, z0 - 0.03), v3(x1 - 0.10, ry1, z0 + 0.10), rail, rail)
+    aw_plain(mut m, mut out, 2.0, v3(x0 + 0.10, ry0, z1 - 0.10), v3(x1 - 0.10, ry1, z1 + 0.03), rail, rail)
+    // Two vertical door-lock bars on the -Z short end.
+    let bar = v3(0.55, 0.60, 0.58)
+    for k in 0..2 {
+        let xc = if k == 0 { cx + 0.55 } else { cx - 0.55 }
+        aw_plain(
+            mut m,
+            mut out,
+            2.0,
+            v3(xc - 0.025, y0 + 0.15, z0 - 0.035),
+            v3(xc + 0.025, y1 - 0.15, z0 + 0.02),
+            bar,
+            bar,
+        )
+    }
+}
+
+priv fn aw_gold(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    aw_bevel(mut m, mut out, 2.0, b.min, b.max, 0.04, col, aw_lighten(col, 0.25))
+    if b.min.y >= 3.2 {
+        let top = b.max.y
+        let cx = (b.min.x + b.max.x) * 0.5
+        let cz = (b.min.z + b.max.z) * 0.5
+        let bar = aw_lighten(col, 0.12)
+        aw_bevel(
+            mut m,
+            mut out,
+            2.0,
+            v3(cx - 0.14, top, cz - 0.07),
+            v3(cx + 0.14, top + 0.10, cz + 0.07),
+            0.015,
+            bar,
+            aw_lighten(col, 0.35),
+        )
+        aw_bevel(
+            mut m,
+            mut out,
+            2.0,
+            v3(cx - 0.20, top + 0.10, cz - 0.06),
+            v3(cx + 0.08, top + 0.20, cz + 0.08),
+            0.015,
+            aw_darken(col, 0.92),
+            aw_lighten(col, 0.25),
+        )
+    }
+}
+
+priv fn aw_roof(mut m: Mesh, mut out: [f32], b: Solid) {
+    let col = b.color
+    let x0 = b.min.x - 0.38
+    let x1 = b.max.x + 0.38
+    let z0 = b.min.z - 0.38
+    let z1 = b.max.z + 0.38
+    let y0 = b.min.y
+    let y1 = b.min.y + 0.22
+    aw_bevel(mut m, mut out, 0.0, v3(x0, y0, z0), v3(x1, y1, z1), 0.06, aw_darken(col, 0.90), col)
+    let fascia = lerp(col, v3(0.45, 0.44, 0.46), 0.35)
+    let fx0 = x0 - 0.08
+    let fx1 = x1 + 0.08
+    let fz0 = z0 - 0.08
+    let fz1 = z1 + 0.08
+    let ty0 = b.min.y - 0.10
+    let ty1 = b.min.y + 0.04
+    aw_plain(mut m, mut out, 2.0, v3(fx0, ty0, z1), v3(fx1, ty1, fz1), fascia, fascia)
+    aw_plain(mut m, mut out, 2.0, v3(fx0, ty0, fz0), v3(fx1, ty1, z0), fascia, fascia)
+    aw_plain(mut m, mut out, 2.0, v3(x1, ty0, z0), v3(fx1, ty1, z1), fascia, fascia)
+    aw_plain(mut m, mut out, 2.0, v3(fx0, ty0, z0), v3(x0, ty1, z1), fascia, fascia)
+}
+
+priv fn aw_shed(mut m: Mesh, mut out: [f32], b: Solid, mat: f32) {
+    let col = b.color
+    let roofc = v3(0.22, 0.20, 0.24)
+    let dy = b.max.y - b.min.y
+    aw_bevel(mut m, mut out, mat, b.min, b.max, 0.06, col, roofc)
+    let cx = (b.min.x + b.max.x) * 0.5
+    let door = aw_darken(col, 0.58)
+    let dh = std.f32.min(1.9, dy - 0.25)
+    aw_plain(
+        mut m,
+        mut out,
+        1.0,
+        v3(cx - 0.55, b.min.y, b.max.z),
+        v3(cx + 0.55, b.min.y + dh, b.max.z + 0.04),
+        door,
+        aw_lighten(door, 0.10),
+    )
+    let post = aw_darken(col, 0.72)
+    let pw: f32 = 0.16
+    aw_plain(
+        mut m,
+        mut out,
+        mat,
+        v3(b.min.x, b.min.y, b.max.z),
+        v3(b.min.x + pw, b.max.y, b.max.z + 0.06),
+        post,
+        post,
+    )
+    aw_plain(
+        mut m,
+        mut out,
+        mat,
+        v3(b.max.x - pw, b.min.y, b.max.z),
+        v3(b.max.x, b.max.y, b.max.z + 0.06),
+        post,
+        post,
+    )
+}
+
+priv fn aw_cloth(mut m: Mesh, mut out: [f32], b: Solid) {
+    // Beds and sofas: stronger bevel, cloth material.
+    aw_bevel(mut m, mut out, 5.0, b.min, b.max, 0.09, b.color, aw_lighten(b.color, 0.10))
+}
+
+/// Beveled crate wood with one darker slat band on each of the two largest
+/// vertical faces. Only used for modest-sized crates (volume < ~6 m3).
+priv fn aw_wood_crate(mut m: Mesh, mut out: [f32], b: Solid, mat: f32) {
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    let min_dim = std.f32.min(dx, std.f32.min(dy, dz))
+    let bevel = clampf(min_dim * 0.12, 0.04, 0.06)
+    aw_bevel(mut m, mut out, mat, b.min, b.max, bevel, b.color, aw_lighten(b.color, 0.10))
+    if dx * dy * dz >= 6.0 || dy >= 2.6 || (dx > 4.5 && dz > 4.5) { return }
+    if dx < 0.35 || dz < 0.35 || dy < 0.3 { return }
+    let dark = aw_darken(b.color, 0.66)
+    let t: f32 = 0.015
+    let bw = clampf(dy * 0.10, 0.05, 0.09)
+    let y0 = b.min.y + dy * 0.42 - bw * 0.5
+    let y1 = y0 + bw
+    if dx >= dz {
+        // Largest vertical faces face +-Z.
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x + 0.05, y0, b.max.z),
+            v3(b.max.x - 0.05, y1, b.max.z + t),
+            dark,
+            dark,
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x + 0.05, y0, b.min.z - t),
+            v3(b.max.x - 0.05, y1, b.min.z),
+            dark,
+            dark,
+        )
+    } else {
+        // Largest vertical faces face +-X.
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.max.x, y0, b.min.z + 0.05),
+            v3(b.max.x + t, y1, b.max.z - 0.05),
+            dark,
+            dark,
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x - t, y0, b.min.z + 0.05),
+            v3(b.min.x, y1, b.max.z - 0.05),
+            dark,
+            dark,
+        )
+    }
+}
+
+priv fn aw_heist_generic(mut m: Mesh, mut out: [f32], b: Solid, mat: f32) {
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    let min_dim = std.f32.min(dx, std.f32.min(dy, dz))
+    let tall_big = dy >= 1.8 && dx * dz >= 4.0
+    let bevel = if tall_big {
+        clampf(min_dim * 0.12, 0.04, 0.08)
+    } else if mat == 1.0 && dx * dy * dz < 6.0 {
+        clampf(min_dim * 0.12, 0.04, 0.06)
+    } else {
+        clampf(min_dim * 0.12, 0.02, 0.10)
+    }
+    aw_bevel(mut m, mut out, mat, b.min, b.max, bevel, b.color, aw_lighten(b.color, 0.10))
+}
+
+priv fn aw_style_heist_solid(mut m: Mesh, mut out: [f32], b: Solid) {
+    let k = aw_heist_kind(b.color)
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    if k == AW_K_HEDGE && dy >= 0.75 && b.min.y <= 0.06 {
+        aw_blob_cluster(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_OLIVE && dy >= 0.75 && b.min.y <= 0.06 {
+        if dy <= 1.2 {
+            aw_olive_planter(mut m, mut out, b)
+        } else {
+            aw_blob_cluster(mut m, mut out, b)
+        }
+        return
+    }
+    if k == AW_K_CAR {
+        aw_car(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_VAN {
+        aw_van(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_TRUCK {
+        aw_truck(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_CONTAINER {
+        aw_container(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_GOLD {
+        aw_gold(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_ROOF && b.min.y >= 6.0 {
+        aw_roof(mut m, mut out, b)
+        return
+    }
+    if (k == AW_K_SHED || k == AW_K_SHED_C || k == AW_K_SHED_D)
+        && b.min.y <= 0.08 && dy >= 2.0 && dx * dz >= 12.0 {
+        let mat = if k == AW_K_SHED { 1.0 } else { 2.0 }
+        aw_shed(mut m, mut out, b, mat)
+        return
+    }
+    if k == AW_K_VENT {
+        aw_bevel(mut m, mut out, 2.0, b.min, b.max, 0.03, b.color, aw_lighten(b.color, 0.12))
+        return
+    }
+    if k == AW_K_CLOTH {
+        aw_cloth(mut m, mut out, b)
+        return
+    }
+    if k == AW_K_WOOD {
+        aw_wood_crate(mut m, mut out, b, 1.0)
+        return
+    }
+    let mat = if k == AW_K_OTHER { aw_generic_mat(b.color) } else { aw_heist_mat(k) }
+    aw_heist_generic(mut m, mut out, b, mat)
+}
+
+// ---------------------------------------------------------------------------
+// Generic / arena solid styles
+// ---------------------------------------------------------------------------
+
+priv fn aw_wall_trim(mut m: Mesh, mut out: [f32], b: Solid, mat: f32) {
+    let dx = b.max.x - b.min.x
+    let dz = b.max.z - b.min.z
+    let o: f32 = 0.04
+    let cap = aw_darken(b.color, 0.76)
+    let skirt = aw_darken(b.color, 0.66)
+    if dx >= dz {
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x, b.max.y - 0.14, b.min.z - o),
+            v3(b.max.x, b.max.y, b.max.z + o),
+            cap,
+            aw_lighten(cap, 0.12),
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x, b.min.y, b.min.z - 0.025),
+            v3(b.max.x, b.min.y + 0.18, b.max.z + 0.025),
+            skirt,
+            skirt,
+        )
+    } else {
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x - o, b.max.y - 0.14, b.min.z),
+            v3(b.max.x + o, b.max.y, b.max.z),
+            cap,
+            aw_lighten(cap, 0.12),
+        )
+        aw_plain(
+            mut m,
+            mut out,
+            mat,
+            v3(b.min.x - 0.025, b.min.y, b.min.z),
+            v3(b.max.x + 0.025, b.min.y + 0.18, b.max.z),
+            skirt,
+            skirt,
+        )
+    }
+}
+
+/// Arena / PvE solid: beveled box + wood slats on crates + perimeter wall
+/// cap/skirting. Ladder tower tops stay at their collision height.
+priv fn aw_style_generic_solid(mut m: Mesh, mut out: [f32], b: Solid) {
+    let mat = aw_generic_mat(b.color)
+    let dx = b.max.x - b.min.x
+    let dy = b.max.y - b.min.y
+    let dz = b.max.z - b.min.z
+    if mat == 1.0 && dx * dy * dz < 6.0 && !(dy >= 1.8 && (dx > 4.0 || dz > 4.0)) {
+        aw_wood_crate(mut m, mut out, b, mat)
+    } else {
+        let min_dim = std.f32.min(dx, std.f32.min(dy, dz))
+        let tall_big = dy >= 1.8 && dx * dz >= 4.0
+        let bevel = if tall_big {
+            clampf(min_dim * 0.12, 0.04, 0.08)
+        } else {
+            clampf(min_dim * 0.12, 0.02, 0.10)
+        }
+        aw_bevel(mut m, mut out, mat, b.min, b.max, bevel, b.color, aw_lighten(b.color, 0.10))
+    }
+    let long = std.f32.max(dx, dz)
+    let thin = std.f32.min(dx, dz)
+    if dy >= 2.0 && long > 6.0 && thin <= 2.0 {
+        aw_wall_trim(mut m, mut out, b, mat)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Heist joinery, fixtures and paint
+// ---------------------------------------------------------------------------
+
+/// Plain box in wall coordinates: `axis == 0` runs along X (normal Z),
+/// `axis == 1` runs along Z (normal X).
+priv fn aw_wbox(
+    mut m: Mesh,
+    mut out: [f32],
+    mat: f32,
+    axis: u32,
+    a_min: f32,
+    a_max: f32,
+    n_min: f32,
+    n_max: f32,
+    y0: f32,
+    y1: f32,
+    color: V3,
+    top: V3,
+) {
+    if axis == 0 {
+        aw_plain(mut m, mut out, mat, v3(a_min, y0, n_min), v3(a_max, y1, n_max), color, top)
+    } else {
+        aw_plain(mut m, mut out, mat, v3(n_min, y0, a_min), v3(n_max, y1, a_max), color, top)
+    }
+}
+
+/// One face of a window: two jambs, lintel, optional mullion and stone sill.
+priv fn aw_window_face(
+    mut m: Mesh,
+    mut out: [f32],
+    axis: u32,
+    a0: f32,
+    a1: f32,
+    face_pos: f32,
+    side: f32,
+    oy0: f32,
+    oy1: f32,
+    mullion: bool,
+) {
+    let trim = v3(0.27, 0.19, 0.13)
+    let stone = v3(0.56, 0.53, 0.47)
+    let fc = face_pos + side * 0.03
+    let lo = fc - 0.03
+    let hi = fc + 0.03
+    let mid = (a0 + a1) * 0.5
+    // Jambs.
+    aw_wbox(mut m, mut out, 1.0, axis, a0, a0 + 0.07, lo, hi, oy0, oy1, trim, trim)
+    aw_wbox(mut m, mut out, 1.0, axis, a1 - 0.07, a1, lo, hi, oy0, oy1, trim, trim)
+    // Lintel across the top.
+    aw_wbox(
+        mut m,
+        mut out,
+        1.0,
+        axis,
+        a0,
+        a1,
+        lo,
+        hi,
+        oy1 - 0.08,
+        oy1,
+        aw_lighten(trim, 0.08),
+        aw_lighten(trim, 0.08),
+    )
+    // Centre mullion.
+    if mullion {
+        aw_wbox(
+            mut m,
+            mut out,
+            1.0,
+            axis,
+            mid - 0.0225,
+            mid + 0.0225,
+            fc - 0.02,
+            fc + 0.02,
+            oy0,
+            oy1 - 0.08,
+            trim,
+            trim,
+        )
+    }
+    // Stone sill sticking out 0.09 beyond the frame.
+    let sn0 = if side < 0.0 { face_pos - 0.11 } else { face_pos - 0.02 }
+    let sn1 = if side < 0.0 { face_pos + 0.02 } else { face_pos + 0.11 }
+    aw_wbox(
+        mut m,
+        mut out,
+        0.0,
+        axis,
+        a0 - 0.06,
+        a1 + 0.06,
+        sn0,
+        sn1,
+        oy0 - 0.05,
+        oy0,
+        stone,
+        aw_lighten(stone, 0.10),
+    )
+}
+
+priv fn aw_window_trim(mut m: Mesh, mut out: [f32]) {
+    for w in heist_windows() {
+        let oy0: f32 = if w.floor == 0 { 1.0 } else { 4.2 }
+        let oy1: f32 = if w.floor == 0 { 2.1 } else { 5.3 }
+        let b0_out = std.f32.abs(w.b0) > std.f32.abs(w.b1)
+        aw_window_face(mut m, mut out, w.axis, w.a0, w.a1, w.b0, 0.0 - 1.0, oy0, oy1, b0_out)
+        aw_window_face(mut m, mut out, w.axis, w.a0, w.a1, w.b1, 1.0, oy0, oy1, !b0_out)
+    }
+}
+
+priv fn aw_door_face(
+    mut m: Mesh,
+    mut out: [f32],
+    axis: u32,
+    a0: f32,
+    a1: f32,
+    face_pos: f32,
+    side: f32,
+) {
+    let trim = v3(0.27, 0.19, 0.13)
+    let fc = face_pos + side * 0.03
+    let lo = fc - 0.03
+    let hi = fc + 0.03
+    // Jambs up to the header.
+    aw_wbox(mut m, mut out, 1.0, axis, a0, a0 + 0.10, lo, hi, 0.0, 2.55, trim, trim)
+    aw_wbox(mut m, mut out, 1.0, axis, a1 - 0.10, a1, lo, hi, 0.0, 2.55, trim, trim)
+    // Header across the top y 2.55..2.85.
+    let head = aw_lighten(trim, 0.08)
+    aw_wbox(mut m, mut out, 1.0, axis, a0 - 0.10, a1 + 0.10, lo, hi, 2.55, 2.85, head, head)
+}
+
+priv fn aw_door(mut m: Mesh, mut out: [f32], axis: u32, a0: f32, a1: f32, b0: f32, b1: f32) {
+    let stone = v3(0.56, 0.53, 0.47)
+    aw_door_face(mut m, mut out, axis, a0, a1, b0, 0.0 - 1.0)
+    aw_door_face(mut m, mut out, axis, a0, a1, b1, 1.0)
+    // Threshold stone slab spanning the opening.
+    aw_wbox(
+        mut m,
+        mut out,
+        0.0,
+        axis,
+        a0,
+        a1,
+        b0 - 0.05,
+        b1 + 0.05,
+        0.0,
+        0.04,
+        stone,
+        aw_lighten(stone, 0.10),
+    )
+}
+
+priv fn aw_door_surrounds(mut m: Mesh, mut out: [f32]) {
+    // Front, back, west lounge and east dining openings.
+    aw_door(mut m, mut out, 0, -0.9, 0.9, 7.6, 8.0)
+    aw_door(mut m, mut out, 0, -1.0, 1.0, -8.0, -7.6)
+    aw_door(mut m, mut out, 1, 2.4, 4.2, -11.0, -10.6)
+    aw_door(mut m, mut out, 1, -5.0, -3.2, 10.6, 11.0)
+}
+
+priv fn aw_house_bands(mut m: Mesh, mut out: [f32]) {
+    let plinth = v3(0.36, 0.34, 0.32)
+    let band = v3(0.58, 0.55, 0.48)
+    // South and north faces.
+    aw_plain(mut m, mut out, 0.0, v3(-11.04, 0.0, 8.0), v3(11.04, 0.22, 8.04), plinth, plinth)
+    aw_plain(mut m, mut out, 8.0, v3(-11.04, 2.86, 8.0), v3(11.04, 3.04, 8.04), band, band)
+    aw_plain(mut m, mut out, 0.0, v3(-11.04, 0.0, -8.04), v3(11.04, 0.22, -8.0), plinth, plinth)
+    aw_plain(mut m, mut out, 8.0, v3(-11.04, 2.86, -8.04), v3(11.04, 3.04, -8.0), band, band)
+    // East and west faces.
+    aw_plain(mut m, mut out, 0.0, v3(11.0, 0.0, -8.0), v3(11.04, 0.22, 8.0), plinth, plinth)
+    aw_plain(mut m, mut out, 8.0, v3(11.0, 2.86, -8.0), v3(11.04, 3.04, 8.0), band, band)
+    aw_plain(mut m, mut out, 0.0, v3(-11.04, 0.0, -8.0), v3(-11.0, 0.22, 8.0), plinth, plinth)
+    aw_plain(mut m, mut out, 8.0, v3(-11.04, 2.86, -8.0), v3(-11.0, 3.04, 8.0), band, band)
+}
+
+priv fn aw_pendant(mut m: Mesh, mut out: [f32], pos: V3) {
+    let ceiling: f32 = if pos.y < 3.2 { 3.0 } else { 6.2 }
+    // Rod from ceiling to just above the shade.
+    aw_prism(
+        mut m,
+        mut out,
+        2.0,
+        v3(pos.x, ceiling, pos.z),
+        v3(pos.x, pos.y + 0.22, pos.z),
+        0.018,
+        0.018,
+        6,
+        v3(0.10, 0.10, 0.11),
+    )
+    // Faceted shade loft, bottom ring wider than top.
+    m.mat = 2.0
+    let shade = v3(0.15, 0.15, 0.17)
+    let rings: Vec<Ring> = [
+        Ring { y: 0.02, hw: 0.18, hd: 0.18, cut: 0.05, color: shade },
+        Ring { y: 0.16, hw: 0.045, hd: 0.045, cut: 0.015, color: aw_lighten(shade, 0.12) },
+    ]
+    loft(
+        mut m,
+        mut out,
+        v3(pos.x, pos.y, pos.z),
+        v3(1.0, 0.0, 0.0),
+        v3(0.0, 0.0, 1.0),
+        v3(0.0, 1.0, 0.0),
+        rings,
+    )
+    // Emissive warm bulb.
+    aw_ico(mut m, mut out, 7.0, pos, 0.085, 0.085, 0.085, 0.0, v3(1.0, 0.78, 0.45))
+}
+
+priv fn aw_pendants(mut m: Mesh, mut out: [f32]) {
+    let spots: [V3; 5] = [
+        v3(-6.8, 5.5, -5.1),
+        v3(0.0, 2.55, 1.0),
+        v3(-6.5, 2.55, 4.0),
+        v3(6.3, 2.55, 4.2),
+        v3(0.0, 5.55, 0.0),
+    ]
+    for p in spots {
+        aw_pendant(mut m, mut out, p)
+    }
+}
+
+priv fn aw_heist_paint(mut m: Mesh, mut out: [f32]) {
+    // Concrete apron / foundation border around the house.
+    let apron = v3(0.34, 0.32, 0.29)
+    flat_quad(mut m, mut out, -11.8, -8.8, 11.8, -8.0, 0.012, apron)
+    flat_quad(mut m, mut out, -11.8, 8.0, 11.8, 8.8, 0.012, apron)
+    flat_quad(mut m, mut out, -11.8, -8.0, -11.0, 8.0, 0.012, apron)
+    flat_quad(mut m, mut out, 11.0, -8.0, 11.8, 8.0, 0.012, apron)
+    // Dashed path from the start toward the front door.
+    let sx: f32 = -23.5
+    let sz: f32 = 25.5
+    let dx: f32 = 0.0 - sx
+    let dz: f32 = 8.5 - sz
+    let dl = std.f32.sqrt(dx * dx + dz * dz)
+    let ux = dx / dl
+    let uz = dz / dl
+    let yellow = v3(0.80, 0.62, 0.24)
+    for i in 0..14 {
+        let s = 0.9 + i.to_f32() * 2.0
+        aw_flat_quad_o(
+            mut m,
+            mut out,
+            sx + ux * s,
+            sz + uz * s,
+            ux,
+            uz,
+            0.275,
+            0.055,
+            0.028,
+            yellow,
+        )
+    }
+    // Four pale crosswalk stripes in front of the door.
+    let pale = v3(0.72, 0.70, 0.64)
+    for i in 0..4 {
+        let x0 = -2.0 + i.to_f32() * 1.0
+        flat_quad(mut m, mut out, x0, 9.0, x0 + 0.5, 10.3, 0.024, pale)
+    }
+    // Parking bay lines near the van.
+    let bay_y = 0.026
+    let bays: [f32; 4] = [18.0, 22.2, 25.8, 29.0]
+    for x in bays {
+        flat_quad(mut m, mut out, x - 0.04, 19.8, x + 0.04, 27.8, bay_y, pale)
+    }
+    flat_quad(mut m, mut out, 18.0, 27.72, 29.0, 27.80, bay_y, pale)
+    // Yellow curb strip near the van.
+    flat_quad(mut m, mut out, 18.0, 19.90, 29.0, 20.08, bay_y, yellow)
+}
+
+// ---------------------------------------------------------------------------
+// Arena / PvE paint and floodlights
+// ---------------------------------------------------------------------------
+
+priv fn aw_arena_paint(mut m: Mesh, mut out: [f32]) {
+    let yellow = v3(0.72, 0.56, 0.22)
+    flat_quad(mut m, mut out, -12.0, 19.6, 12.0, 19.9, 0.022, yellow)
+    let grey = v3(0.62, 0.64, 0.66)
+    for lane in 0..5 {
+        let x = -10.0 + lane.to_f32() * 5.0
+        for k in 0..9 {
+            let z1 = 19.0 - k.to_f32() * 1.175
+            flat_quad(mut m, mut out, x - 0.03, z1 - 0.60, x + 0.03, z1, 0.026, grey)
+        }
+    }
+}
+
+priv fn aw_floodlight(mut m: Mesh, mut out: [f32], base: V3) {
+    let dark = v3(0.18, 0.19, 0.22)
+    let darker = v3(0.12, 0.13, 0.15)
+    // Wider base block.
+    aw_bevel(
+        mut m,
+        mut out,
+        2.0,
+        v3(base.x - 0.21, 0.0, base.z - 0.21),
+        v3(base.x + 0.21, 0.28, base.z + 0.21),
+        0.035,
+        dark,
+        aw_lighten(dark, 0.10),
+    )
+    // 6-sided metal pole.
+    aw_prism(
+        mut m,
+        mut out,
+        2.0,
+        v3(base.x, 0.26, base.z),
+        v3(base.x, 6.2, base.z),
+        0.06,
+        0.055,
+        6,
+        v3(0.20, 0.21, 0.24),
+    )
+    // Inward unit direction and its horizontal perpendicular.
+    let ix = 0.0 - base.x
+    let iz = 0.0 - base.z
+    let il = std.f32.sqrt(ix * ix + iz * iz)
+    let ux = ix / il
+    let uz = iz / il
+    let px = 0.0 - uz
+    let pz = ux
+    // Arm box toward the centre.
+    aw_obox(
+        mut m,
+        mut out,
+        2.0,
+        v3(base.x + ux * 0.55, 6.06, base.z + uz * 0.55),
+        v3(ux * 0.55, 0.0, uz * 0.55),
+        v3(0.0, 0.05, 0.0),
+        v3(px * 0.05, 0.0, pz * 0.05),
+        dark,
+        aw_lighten(dark, 0.10),
+    )
+    let hx = base.x + ux * 1.15
+    let hz = base.z + uz * 1.15
+    // Lamp head bevel box.
+    m.mat = 2.0
+    bevel_box(
+        mut m,
+        mut out,
+        v3(hx, 5.94, hz),
+        v3(ux * 0.34, 0.0, uz * 0.34),
+        v3(0.0, 0.11, 0.0),
+        v3(px * 0.30, 0.0, pz * 0.30),
+        0.04,
+        dark,
+        aw_lighten(dark, 0.08),
+    )
+    // Emissive bottom strip.
+    let warm = v3(1.0, 0.92, 0.72)
+    aw_obox(
+        mut m,
+        mut out,
+        7.0,
+        v3(hx, 5.80, hz),
+        v3(ux * 0.28, 0.0, uz * 0.28),
+        v3(0.0, 0.035, 0.0),
+        v3(px * 0.24, 0.0, pz * 0.24),
+        warm,
+        warm,
+    )
+    // Slightly larger dark hood above.
+    aw_obox(
+        mut m,
+        mut out,
+        2.0,
+        v3(hx, 6.07, hz),
+        v3(ux * 0.40, 0.0, uz * 0.40),
+        v3(0.0, 0.035, 0.0),
+        v3(px * 0.36, 0.0, pz * 0.36),
+        darker,
+        darker,
+    )
+}
+
+priv fn aw_floodlights(mut m: Mesh, mut out: [f32]) {
+    aw_floodlight(mut m, mut out, v3(27.5, 0.0, 27.5))
+    aw_floodlight(mut m, mut out, v3(-27.5, 0.0, 27.5))
+    aw_floodlight(mut m, mut out, v3(27.5, 0.0, -27.5))
+    aw_floodlight(mut m, mut out, v3(-27.5, 0.0, -27.5))
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/// Appends styled static world geometry at float index `start`; returns the new float index.
+/// Draws all collision solids restyled plus render-only trim/props/markings/fixtures.
+pub fn dress_static(s: State, mut out: [f32], start: u64) -> u64 {
+    let heist = s.mode == MODE_HEIST
+    let m = mesh_new_mat(start, 0.0)
+    for i in 0..s.solids.len() {
+        let b = s.solids[i]
+        if heist {
+            aw_style_heist_solid(mut m, mut out, b)
+        } else {
+            aw_style_generic_solid(mut m, mut out, b)
+        }
+    }
+    if heist {
+        aw_heist_paint(mut m, mut out)
+        aw_window_trim(mut m, mut out)
+        aw_door_surrounds(mut m, mut out)
+        aw_house_bands(mut m, mut out)
+        aw_pendants(mut m, mut out)
+    } else {
+        aw_arena_paint(mut m, mut out)
+        aw_floodlights(mut m, mut out)
+    }
+    m.at
+}

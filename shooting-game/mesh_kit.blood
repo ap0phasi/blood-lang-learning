@@ -1,0 +1,486 @@
+namespace shooter
+
+// Allocation-free faceted low-poly mesh toolkit.
+//
+// Every primitive writes directly into the world-space GPU vertex stream:
+//   8 f32 per vertex = [x, y, z, materialID, r, g, b, alpha]
+// A triangle is 3 vertices = 24 floats; a quad is 2 triangles = 6 vertices = 48 floats.
+// No normals or UVs: the shader derives flat normals per triangle.
+//
+// `Mesh.at` is a zero-based float index into the output slice. `Mesh` is Copy and
+// every writer takes `mut m: Mesh`, so mutations to `m.at` are visible to the caller
+// (same pattern as `mut pen: Pen` in render.blood).
+//
+// NOTE: `tri` and `quad` are declared as `Mesh.tri` / `Mesh.quad` methods (call as
+// `m.tri(mut out, ...)` / `m.quad(mut out, ...)`). render.blood already defines
+// file-private free functions named `tri(mut pen: Pen, ...)` and `quad(mut pen: Pen, ...)`;
+// Blood has no overloading, and a free `shooter.tri` / `shooter.quad` is rejected as a
+// duplicate definition. All other entry points are free functions as specified.
+//
+// Vertex counts:
+//   tri        3      (24 floats)
+//   quad       6      (48 floats)
+//   plain_box  36     (12 tris)
+//   bevel_box  132    (44 tris: 6 main quads + 12 edge quads + 8 corner tris)
+//   prism      12*sides  (sides quads = 6*sides verts + two fans = 6*sides verts)
+//   loft       48*(R-1) + 48 = 48*R vertices for R >= 2 rings (0 for R < 2)
+//   icosa      60     (20 tris)
+//   wheel      384    (12-sided tire 144 + 12-sided rim 144 + 8-sided hub 96)
+
+@derive(Copy)
+pub struct Mesh { at: u64, alpha: f32, mat: f32 }
+
+@derive(Copy)
+pub struct Ring { y: f32, hw: f32, hd: f32, cut: f32, color: V3 }
+
+pub fn mesh_new(at: u64) -> Mesh { Mesh { at, alpha: 1.0, mat: 0.0 } }
+
+pub fn mesh_new_alpha(at: u64, alpha: f32) -> Mesh { Mesh { at, alpha, mat: 0.0 } }
+
+pub fn mesh_new_mat(at: u64, mat: f32) -> Mesh { Mesh { at, alpha: 1.0, mat } }
+
+pub fn mesh_vertex_count(m: Mesh) -> u64 { m.at / 8 }
+
+@inline(always)
+priv fn mk_finite(x: f32) -> f32 {
+    if std.f32.is_finite(x) { x } else { 0.0 }
+}
+
+/// Appends one vertex (8 floats). Callers check capacity first.
+@inline(always)
+priv fn mk_put(mut m: Mesh, mut out: [f32], p: V3, c: V3) {
+    let i = m.at
+    out[i] = mk_finite(p.x)
+    out[i + 1] = mk_finite(p.y)
+    out[i + 2] = mk_finite(p.z)
+    out[i + 3] = mk_finite(m.mat)
+    out[i + 4] = mk_finite(c.x)
+    out[i + 5] = mk_finite(c.y)
+    out[i + 6] = mk_finite(c.z)
+    out[i + 7] = mk_finite(m.alpha)
+    m.at = i + 8
+}
+
+/// One flat-coloured triangle. Dropped whole if fewer than 24 floats remain.
+pub fn Mesh.tri(mut m: Mesh, mut out: [f32], a: V3, b: V3, c: V3, color: V3) {
+    tri_c(mut m, mut out, a, b, c, color, color, color)
+}
+
+/// One triangle with a colour per corner. Dropped whole if fewer than 24 floats remain.
+pub fn tri_c(mut m: Mesh, mut out: [f32], a: V3, b: V3, c: V3, ca: V3, cb: V3, cc: V3) {
+    if out.len() < 24 || m.at > out.len() - 24 { return }
+    mk_put(mut m, mut out, a, ca)
+    mk_put(mut m, mut out, b, cb)
+    mk_put(mut m, mut out, c, cc)
+}
+
+/// Quad a,b,c,d as triangles (a,b,c) + (a,c,d).
+pub fn Mesh.quad(mut m: Mesh, mut out: [f32], a: V3, b: V3, c: V3, d: V3, color: V3) {
+    quad_c(mut m, mut out, a, b, c, d, color, color, color, color)
+}
+
+/// Quad with per-corner colours: (a,b,c) uses ca,cb,cc; (a,c,d) uses ca,cc,cd.
+pub fn quad_c(mut m: Mesh, mut out: [f32], a: V3, b: V3, c: V3, d: V3, ca: V3, cb: V3, cc: V3, cd: V3) {
+    tri_c(mut m, mut out, a, b, c, ca, cb, cc)
+    tri_c(mut m, mut out, a, c, d, ca, cc, cd)
+}
+
+/// Axis-aligned box with six outward faces. +Y uses `top`, the other five use `color`.
+/// Emits 12 triangles = 36 vertices (288 floats).
+pub fn plain_box(mut m: Mesh, mut out: [f32], min: V3, max: V3, color: V3, top: V3) {
+    let x0 = min.x
+    let y0 = min.y
+    let z0 = min.z
+    let x1 = max.x
+    let y1 = max.y
+    let z1 = max.z
+    // +Y top
+    m.quad(mut out, v3(x0, y1, z1), v3(x1, y1, z1), v3(x1, y1, z0), v3(x0, y1, z0), top)
+    // -Y bottom
+    m.quad(mut out, v3(x0, y0, z0), v3(x1, y0, z0), v3(x1, y0, z1), v3(x0, y0, z1), color)
+    // +Z front
+    m.quad(mut out, v3(x0, y0, z1), v3(x1, y0, z1), v3(x1, y1, z1), v3(x0, y1, z1), color)
+    // -Z back
+    m.quad(mut out, v3(x1, y0, z0), v3(x0, y0, z0), v3(x0, y1, z0), v3(x1, y1, z0), color)
+    // +X right
+    m.quad(mut out, v3(x1, y0, z1), v3(x1, y0, z0), v3(x1, y1, z0), v3(x1, y1, z1), color)
+    // -X left
+    m.quad(mut out, v3(x0, y0, z0), v3(x0, y0, z1), v3(x0, y1, z1), v3(x0, y1, z0), color)
+}
+
+@inline(always)
+priv fn mk_bpt(c: V3, ax: V3, ay: V3, az: V3, u: f32, v: f32, w: f32) -> V3 {
+    add(add(add(c, scale(ax, u)), scale(ay, v)), scale(az, w))
+}
+
+@inline(always)
+priv fn mk_abs3(a: V3) -> V3 {
+    v3(std.f32.abs(a.x), std.f32.abs(a.y), std.f32.abs(a.z))
+}
+
+/// General oriented chamfered box. `centre` is the box centre and `ax`, `ay`, `az`
+/// are orthogonal half-edge vectors of arbitrary length. The bevel is clamped per
+/// axis to at most 35% of that half-edge length. 26 faces = 44 tris = 132 vertices.
+/// The +ay main face uses `top`; every other face (including chamfers and corners)
+/// uses `color`. For oriented boxes pass top = color.
+pub fn bevel_box(mut m: Mesh, mut out: [f32], centre: V3, ax: V3, ay: V3, az: V3, bevel: f32, color: V3, top: V3) {
+    let lx = length(ax)
+    let ly = length(ay)
+    let lz = length(az)
+    if lx < 0.00001 || ly < 0.00001 || lz < 0.00001 {
+        // Collapsed frame: fall back to the bounding AABB.
+        let ext = add(add(mk_abs3(ax), mk_abs3(ay)), mk_abs3(az))
+        plain_box(mut m, mut out, sub(centre, ext), add(centre, ext), color, top)
+        return
+    }
+    let bv = if std.f32.is_finite(bevel) { std.f32.max(bevel, 0.0) } else { 0.0 }
+    let bx = clampf(bv / lx, 0.0, 0.35)
+    let by = clampf(bv / ly, 0.0, 0.35)
+    let bz = clampf(bv / lz, 0.0, 0.35)
+    let au = 1.0 - bx
+    let av = 1.0 - by
+    let aw = 1.0 - bz
+
+    // ---- 6 inset main faces -------------------------------------------------
+    // +X
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 1.0, av, aw), color)
+    // -X
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, 0.0 - aw), color)
+    // +Y (top)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, aw),
+        mk_bpt(centre, ax, ay, az, au, 1.0, aw),
+        mk_bpt(centre, ax, ay, az, au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, 0.0 - aw), top)
+    // -Y
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, aw), color)
+    // +Z
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, av, 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 1.0), color)
+    // -Z
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 0.0 - 1.0), color)
+
+    // ---- 12 edge chamfers ---------------------------------------------------
+    // Edges parallel to az (between the +/-X and +/-Y faces).
+    // (+X, +Y)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, av, aw),
+        mk_bpt(centre, ax, ay, az, 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 1.0, aw), color)
+    // (+X, -Y)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, aw), color)
+    // (-X, +Y)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, aw), color)
+    // (-X, -Y)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, aw), color)
+
+    // Edges parallel to ax (between the +/-Y and +/-Z faces).
+    // (+Y, +Z)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, av, 1.0), color)
+    // (+Y, -Z)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, av, 0.0 - 1.0), color)
+    // (-Y, +Z)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 1.0), color)
+    // (-Y, -Z)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 0.0 - 1.0), color)
+
+    // Edges parallel to ay (between the +/-Z and +/-X faces).
+    // (+Z, +X)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 1.0, av, aw), color)
+    // (+Z, -X)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, aw), color)
+    // (-Z, +X)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 1.0, av, 0.0 - aw), color)
+    // (-Z, -X)
+    m.quad(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, 0.0 - aw), color)
+
+    // ---- 8 corner triangles -------------------------------------------------
+    // (+++) parity +: u, v, w
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, av, aw),
+        mk_bpt(centre, ax, ay, az, au, 1.0, aw),
+        mk_bpt(centre, ax, ay, az, au, av, 1.0), color)
+    // (++-) parity -: u, w, v
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, au, 1.0, 0.0 - aw), color)
+    // (+-+) parity -: u, w, v
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 1.0),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, aw), color)
+    // (+--) parity +: u, v, w
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, au, 0.0 - av, 0.0 - 1.0), color)
+    // (-++) parity -: u, w, v
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, aw), color)
+    // (-+-) parity +: u, v, w
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 1.0, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, av, 0.0 - 1.0), color)
+    // (--+) parity +: u, v, w
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 1.0), color)
+    // (---) parity -: u, w, v
+    m.tri(mut out,
+        mk_bpt(centre, ax, ay, az, 0.0 - 1.0, 0.0 - av, 0.0 - aw),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - av, 0.0 - 1.0),
+        mk_bpt(centre, ax, ay, az, 0.0 - au, 0.0 - 1.0, 0.0 - aw), color)
+}
+
+/// Axis-aligned beveled box. Falls back to plain_box when bevel < 0.005.
+pub fn bevel_aabb(mut m: Mesh, mut out: [f32], min: V3, max: V3, bevel: f32, color: V3, top: V3) {
+    if !std.f32.is_finite(bevel) || bevel < 0.005 {
+        plain_box(mut m, mut out, min, max, color, top)
+        return
+    }
+    let half = scale(sub(max, min), 0.5)
+    let centre = scale(add(min, max), 0.5)
+    bevel_box(mut m, mut out, centre, v3(half.x, 0.0, 0.0), v3(0.0, half.y, 0.0), v3(0.0, 0.0, half.z), bevel, color, top)
+}
+
+@inline(always)
+priv fn mk_ring_pt(centre: V3, u: V3, v: V3, ru: f32, rv: f32, ang: f32) -> V3 {
+    add(add(centre, scale(u, ru * std.f32.cos(ang))), scale(v, rv * std.f32.sin(ang)))
+}
+
+priv const MK_TAU: f32 = 6.283185307179586
+
+/// Tapered faceted prism from a to b with elliptical radii in two perpendicular
+/// directions. `sides` is clamped to 3..12. Ring A vertices use `ca`, ring B
+/// vertices use `cb`. Emits 12*sides vertices (sides quads + two triangle fans).
+pub fn prism_grad(mut m: Mesh, mut out: [f32], a: V3, b: V3, ru_a: f32, rv_a: f32, ru_b: f32, rv_b: f32, sides: u64, ca: V3, cb: V3) {
+    let axis = normalize(sub(b, a))
+    let guide = if std.f32.abs(axis.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let u = normalize(cross(axis, guide))
+    let v = cross(axis, u)
+    let n = if sides < 3 { 3 } else if sides > 12 { 12 } else { sides }
+    let nf = n.to_f32()
+    for k in 0..n {
+        let j = if k + 1 < n { k + 1 } else { 0 }
+        let t0 = MK_TAU * k.to_f32() / nf
+        let t1 = MK_TAU * j.to_f32() / nf
+        let ai = mk_ring_pt(a, u, v, ru_a, rv_a, t0)
+        let aj = mk_ring_pt(a, u, v, ru_a, rv_a, t1)
+        let bi = mk_ring_pt(b, u, v, ru_b, rv_b, t0)
+        let bj = mk_ring_pt(b, u, v, ru_b, rv_b, t1)
+        // Side quad, outward winding.
+        quad_c(mut m, mut out, ai, aj, bj, bi, ca, ca, cb, cb)
+        // Bottom fan at a (normal -axis), top fan at b (normal +axis).
+        tri_c(mut m, mut out, a, aj, ai, ca, ca, ca)
+        tri_c(mut m, mut out, b, bi, bj, cb, cb, cb)
+    }
+}
+
+/// Same prisms with one colour for both ends.
+pub fn prism(mut m: Mesh, mut out: [f32], a: V3, b: V3, ru_a: f32, rv_a: f32, ru_b: f32, rv_b: f32, sides: u64, color: V3) {
+    prism_grad(mut m, mut out, a, b, ru_a, rv_a, ru_b, rv_b, sides, color, color)
+}
+
+/// 8-point chamfered-rectangle cross-section in the local (right, fwd) frame,
+/// centred at c. Points run CCW: starting at (hw, hd-cut) and chamfering each
+/// corner. `cut` is clamped to 0..min(hw, hd)*0.98.
+pub fn ring8(c: V3, right: V3, fwd: V3, hw: f32, hd: f32, cut: f32) -> [V3; 8] {
+    let lim = std.f32.max(std.f32.min(hw, hd) * 0.98, 0.0)
+    let k = if std.f32.is_finite(cut) { clampf(cut, 0.0, lim) } else { 0.0 }
+    let iw = hw - k
+    let id = hd - k
+    [
+        add(c, add(scale(right, hw), scale(fwd, id))),
+        add(c, add(scale(right, iw), scale(fwd, hd))),
+        add(c, add(scale(right, 0.0 - iw), scale(fwd, hd))),
+        add(c, add(scale(right, 0.0 - hw), scale(fwd, id))),
+        add(c, add(scale(right, 0.0 - hw), scale(fwd, 0.0 - id))),
+        add(c, add(scale(right, 0.0 - iw), scale(fwd, 0.0 - hd))),
+        add(c, add(scale(right, iw), scale(fwd, 0.0 - hd))),
+        add(c, add(scale(right, hw), scale(fwd, 0.0 - id))),
+    ]
+}
+
+/// Lofts 8-sided chamfered rings stacked along `up` from `origin`. Requires at
+/// least 2 rings (0 or 1 emits nothing). Consecutive rings are joined by 8 quads
+/// with per-ring vertex colours; bottom and top are capped with 8-triangle fans.
+/// Emits 48*(R-1) + 48 = 48*R vertices for R rings.
+pub fn loft(mut m: Mesh, mut out: [f32], origin: V3, right: V3, fwd: V3, up: V3, rings: [Ring]) {
+    let rcount = rings.len()
+    if rcount < 2 { return }
+    for i in 1..rcount {
+        let ra = rings[i - 1]
+        let rb = rings[i]
+        let ca = ring8(add(origin, scale(up, ra.y)), right, fwd, ra.hw, ra.hd, ra.cut)
+        let cb = ring8(add(origin, scale(up, rb.y)), right, fwd, rb.hw, rb.hd, rb.cut)
+        for k in 0..8 {
+            let j = if k + 1 < 8 { k + 1 } else { 0 }
+            quad_c(mut m, mut out, ca[k], ca[j], cb[j], cb[k], ra.color, ra.color, rb.color, rb.color)
+        }
+    }
+    let first = rings[0]
+    let last = rings[rcount - 1]
+    let b0 = add(origin, scale(up, first.y))
+    let b1 = add(origin, scale(up, last.y))
+    let ring0 = ring8(b0, right, fwd, first.hw, first.hd, first.cut)
+    let ring1 = ring8(b1, right, fwd, last.hw, last.hd, last.cut)
+    for k in 0..8 {
+        let j = if k + 1 < 8 { k + 1 } else { 0 }
+        // Bottom cap faces -up; top cap faces +up.
+        m.tri(mut out, b0, ring0[j], ring0[k], first.color)
+        m.tri(mut out, b1, ring1[k], ring1[j], last.color)
+    }
+}
+
+@inline(always)
+priv fn mk_ico_point(centre: V3, rx: f32, ry: f32, rz: f32, yaw: f32, x: f32, y: f32, z: f32) -> V3 {
+    let d = normalize(v3(x, y, z))
+    let sx = d.x * rx
+    let sy = d.y * ry
+    let sz = d.z * rz
+    let cs = std.f32.cos(yaw)
+    let sn = std.f32.sin(yaw)
+    // Yaw uses the game convention: positive yaw turns right, so
+    // right_of(yaw) = (cos, 0, sin) and forward_of(yaw) = (sin, 0, -cos).
+    add(centre, v3(sx * cs - sz * sn, sy, sx * sn + sz * cs))
+}
+
+/// Low-poly faceted blob: a normalised icosahedron (12 verts, 20 tris) scaled by
+/// (rx, ry, rz) and yaw-rotated around Y. Emits 60 vertices.
+pub fn icosa(mut m: Mesh, mut out: [f32], centre: V3, rx: f32, ry: f32, rz: f32, yaw: f32, color: V3) {
+    let p = 1.618033988749895
+    let verts: [V3; 12] = [
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0 - 1.0, p, 0.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 1.0, p, 0.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0 - 1.0, 0.0 - p, 0.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 1.0, 0.0 - p, 0.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0, 0.0 - 1.0, p),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0, 1.0, p),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0, 0.0 - 1.0, 0.0 - p),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0, 1.0, 0.0 - p),
+        mk_ico_point(centre, rx, ry, rz, yaw, p, 0.0, 0.0 - 1.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, p, 0.0, 1.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0 - p, 0.0, 0.0 - 1.0),
+        mk_ico_point(centre, rx, ry, rz, yaw, 0.0 - p, 0.0, 1.0),
+    ]
+    m.tri(mut out, verts[0], verts[11], verts[5], color)
+    m.tri(mut out, verts[0], verts[5], verts[1], color)
+    m.tri(mut out, verts[0], verts[1], verts[7], color)
+    m.tri(mut out, verts[0], verts[7], verts[10], color)
+    m.tri(mut out, verts[0], verts[10], verts[11], color)
+    m.tri(mut out, verts[1], verts[5], verts[9], color)
+    m.tri(mut out, verts[5], verts[11], verts[4], color)
+    m.tri(mut out, verts[11], verts[10], verts[2], color)
+    m.tri(mut out, verts[10], verts[7], verts[6], color)
+    m.tri(mut out, verts[7], verts[1], verts[8], color)
+    m.tri(mut out, verts[3], verts[9], verts[4], color)
+    m.tri(mut out, verts[3], verts[4], verts[2], color)
+    m.tri(mut out, verts[3], verts[2], verts[6], color)
+    m.tri(mut out, verts[3], verts[6], verts[8], color)
+    m.tri(mut out, verts[3], verts[8], verts[9], color)
+    m.tri(mut out, verts[4], verts[9], verts[5], color)
+    m.tri(mut out, verts[2], verts[4], verts[11], color)
+    m.tri(mut out, verts[6], verts[2], verts[10], color)
+    m.tri(mut out, verts[8], verts[6], verts[7], color)
+    m.tri(mut out, verts[9], verts[8], verts[1], color)
+}
+
+/// Vehicle wheel: a 12-sided tire prism of `radius` x `width` along `axis`
+/// (normalised) centred at `centre`, plus a slightly wider 12-sided rim cylinder
+/// (hub radius 0.55*radius) and a darker 8-sided centre hub cap. Material comes
+/// from m.mat for every part. Emits 144 + 144 + 96 = 384 vertices.
+pub fn wheel(mut m: Mesh, mut out: [f32], centre: V3, axis: V3, radius: f32, width: f32, tire_color: V3, rim_color: V3) {
+    let axis_n = if length(axis) < 0.00001 { v3(1.0, 0.0, 0.0) } else { normalize(axis) }
+    let half = width * 0.5
+    // Tire.
+    prism(mut m, mut out,
+        sub(centre, scale(axis_n, half)),
+        add(centre, scale(axis_n, half)),
+        radius, radius, radius, radius, 12, tire_color)
+    // Rim: slightly wider along the axle than the tire, smaller radius.
+    let rim_r = radius * 0.55
+    let rim_half = half * 1.08
+    prism(mut m, mut out,
+        sub(centre, scale(axis_n, rim_half)),
+        add(centre, scale(axis_n, rim_half)),
+        rim_r, rim_r, rim_r, rim_r, 12, rim_color)
+    // Darker centre hub shade, slightly wider again.
+    let hub_r = radius * 0.22
+    let hub_half = half * 1.14
+    prism(mut m, mut out,
+        sub(centre, scale(axis_n, hub_half)),
+        add(centre, scale(axis_n, hub_half)),
+        hub_r, hub_r, hub_r, hub_r, 8, scale(rim_color, 0.65))
+}
+
+
+

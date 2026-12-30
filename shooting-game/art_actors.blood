@@ -1,0 +1,1154 @@
+namespace shooter
+
+// Art-directed faceted low-poly actor models for the GPU world streams.
+// Keeps legacy render() untouched: only draw_player_model / draw_bots_model
+// are called from build_opaque_mesh / build_fx_mesh.
+
+priv const AA_CROUCH_DROP: f32 = 0.635
+priv const AA_SWITCH_DIP_TIME: f32 = 0.35
+priv const AA_AIM_PITCH_LIMIT: f32 = 0.8
+priv const AA_THIGH: f32 = 0.43
+priv const AA_SHIN: f32 = 0.445
+priv const AA_LEG: f32 = 0.875
+priv const AA_CLIMB_LIP: f32 = 0.7
+priv const AA_CLIMB_LAND_IN: f32 = 0.45
+priv const AA_MOUNT_EDGE: f32 = 0.3
+
+priv fn aa_mesh(at: u64, alpha: f32, mat: f32) -> Mesh {
+    let a = if std.f32.is_finite(alpha) { alpha } else { 1.0 }
+    Mesh { at: at, alpha: a, mat: mat }
+}
+
+priv fn aa_set_mat(mut m: Mesh, mat: f32) {
+    m.mat = mat
+}
+
+priv fn aa_white() -> V3 { v3(1.0, 1.0, 1.0) }
+
+priv fn aa_scale_col(c: V3, k: f32) -> V3 { scale(c, k) }
+
+// ---------------------------------------------------------------------------
+// Frame + primitive helpers
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct AFrame {
+    origin: V3
+    right: V3
+    up: V3
+    fwd: V3
+}
+
+@inline(always)
+priv fn af_pt(f: AFrame, x: f32, y: f32, z: f32) -> V3 {
+    add(f.origin, add(add(scale(f.right, x), scale(f.up, y)), scale(f.fwd, z)))
+}
+
+@inline(always)
+priv fn af_vec(f: AFrame, v: V3) -> V3 {
+    add(add(scale(f.right, v.x), scale(f.up, v.y)), scale(f.fwd, v.z))
+}
+
+priv fn aa_obox(mut m: Mesh, mut out: [f32], c: V3, ax: V3, ay: V3, az: V3, color: V3, top: V3) {
+    let p000 = sub(sub(sub(c, ax), ay), az)
+    let p100 = sub(sub(add(c, ax), ay), az)
+    let p010 = sub(add(sub(c, ax), ay), az)
+    let p110 = sub(add(add(c, ax), ay), az)
+    let p001 = sub(add(sub(c, ax), ay), az)
+    let p101 = sub(add(add(c, ax), ay), az)
+    let p011 = add(add(sub(c, ax), ay), az)
+    let p111 = add(add(add(c, ax), ay), az)
+    // +Y top
+    m.quad(mut out, p011, p111, p110, p010, top)
+    // -Y bottom
+    m.quad(mut out, p000, p100, p101, p001, color)
+    // +Z front
+    m.quad(mut out, p001, p101, p111, p011, color)
+    // -Z back
+    m.quad(mut out, p100, p000, p010, p110, color)
+    // +X
+    m.quad(mut out, p101, p100, p110, p111, color)
+    // -X
+    m.quad(mut out, p000, p001, p011, p010, color)
+}
+
+// Box in an actor frame. The local frame (right, up, fwd) is left-handed in
+// world space (fwd = forward_of(yaw) points down -Z at yaw 0), so the box's
+// third axis is flipped to keep outward winding.
+priv fn aa_fbox(
+    mut m: Mesh,
+    mut out: [f32],
+    f: AFrame,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    color: V3,
+    top: V3,
+) {
+    let c = af_pt(f, cx, cy, cz)
+    aa_obox(mut m, mut out, c, scale(f.right, hx), scale(f.up, hy), scale(f.fwd, 0.0 - hz), color, top)
+}
+
+priv fn aa_fbevel(
+    mut m: Mesh,
+    mut out: [f32],
+    f: AFrame,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    bevel: f32,
+    color: V3,
+    top: V3,
+) {
+    let c = af_pt(f, cx, cy, cz)
+    let ax = scale(f.right, hx)
+    let ay = scale(f.up, hy)
+    let az = scale(f.fwd, 0.0 - hz)
+    if bevel < 0.005 {
+        aa_obox(mut m, mut out, c, ax, ay, az, color, top)
+        return
+    }
+    bevel_box(mut m, mut out, c, ax, ay, az, bevel, color, top)
+}
+
+priv fn aa_fico(
+    mut m: Mesh,
+    mut out: [f32],
+    f: AFrame,
+    x: f32,
+    y: f32,
+    z: f32,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    color: V3,
+) {
+    icosa(mut m, mut out, af_pt(f, x, y, z), rx, ry, rz, 0.0, color)
+}
+
+priv fn aa_limb(
+    mut m: Mesh,
+    mut out: [f32],
+    a: V3,
+    b: V3,
+    ra: f32,
+    rb: f32,
+    sides: u64,
+    ca: V3,
+    cb: V3,
+) {
+    if length(sub(b, a)) < 0.0005 { return }
+    prism_grad(mut m, mut out, a, b, ra, ra, rb, rb, sides, ca, cb)
+}
+
+// ---------------------------------------------------------------------------
+// Rigid weapon frame + generic low-poly weapons
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct Gun {
+    tip: V3
+    dir: V3
+    rt: V3
+    up: V3
+}
+
+@derive(Copy)
+priv struct GunCols {
+    metal: V3
+    steel: V3
+    wood: V3
+    dark: V3
+    accent: V3
+}
+
+@derive(Copy)
+priv struct GunPose {
+    grip: V3
+    support: V3
+}
+
+priv fn aa_gun(tip: V3, dir: V3, up_hint: V3) -> Gun {
+    let raw = normalize(dir)
+    let d = if length(raw) < 0.5 { v3(0.0, 0.0, 0.0 - 1.0) } else { raw }
+    let rt0 = cross(d, up_hint)
+    let rt = if length(rt0) < 0.0001 { v3(1.0, 0.0, 0.0) } else { normalize(rt0) }
+    let up = normalize(cross(rt, d))
+    Gun { tip: tip, dir: d, rt: rt, up: up }
+}
+
+@inline(always)
+priv fn aa_gp(g: Gun, along: f32, right: f32, up_off: f32) -> V3 {
+    add(g.tip, add(scale(g.dir, along), add(scale(g.rt, right), scale(g.up, up_off))))
+}
+
+priv fn aa_gun_box(
+    mut m: Mesh,
+    mut out: [f32],
+    g: Gun,
+    along: f32,
+    right: f32,
+    up_off: f32,
+    ha: f32,
+    hr: f32,
+    hu: f32,
+    color: V3,
+    top: V3,
+) {
+    let c = aa_gp(g, along, right, up_off)
+    aa_obox(mut m, mut out, c, scale(g.rt, hr), scale(g.up, hu), scale(g.dir, 0.0 - ha), color, top)
+}
+
+priv fn aa_gun_bevel(
+    mut m: Mesh,
+    mut out: [f32],
+    g: Gun,
+    along: f32,
+    right: f32,
+    up_off: f32,
+    ha: f32,
+    hr: f32,
+    hu: f32,
+    bevel: f32,
+    color: V3,
+    top: V3,
+) {
+    let c = aa_gp(g, along, right, up_off)
+    let ax = scale(g.rt, hr)
+    let ay = scale(g.up, hu)
+    let az = scale(g.dir, 0.0 - ha)
+    if bevel < 0.005 {
+        aa_obox(mut m, mut out, c, ax, ay, az, color, top)
+        return
+    }
+    bevel_box(mut m, mut out, c, ax, ay, az, bevel, color, top)
+}
+
+priv fn aa_gun_prism(
+    mut m: Mesh,
+    mut out: [f32],
+    g: Gun,
+    a_along: f32,
+    a_right: f32,
+    a_up: f32,
+    b_along: f32,
+    b_right: f32,
+    b_up: f32,
+    ra: f32,
+    rb: f32,
+    sides: u64,
+    ca: V3,
+    cb: V3,
+) {
+    let a = aa_gp(g, a_along, a_right, a_up)
+    let b = aa_gp(g, b_along, b_right, b_up)
+    if length(sub(b, a)) < 0.0005 { return }
+    prism_grad(mut m, mut out, a, b, ra, ra, rb, rb, sides, ca, cb)
+}
+
+// Hand targets follow the actual muzzle so the gun, hands and muzzle flash
+// stay aligned.
+priv fn aa_gun_pose(kind: u32, g: Gun, side: f32) -> GunPose {
+    if kind == PISTOL {
+        let grip = aa_gp(g, -0.255, 0.0, -0.135)
+        let support = add(grip, add(scale(g.rt, 0.0 - 0.055 * side), scale(g.up, -0.012)))
+        GunPose { grip: grip, support: support }
+    } else if kind == SHOTGUN {
+        let grip = aa_gp(g, -0.58, 0.0, -0.075)
+        let support = aa_gp(g, -0.25, -0.03, -0.085)
+        GunPose { grip: grip, support: support }
+    } else {
+        let grip = aa_gp(g, -0.44, 0.0, -0.095)
+        let support = aa_gp(g, -0.16, -0.03, -0.055)
+        GunPose { grip: grip, support: support }
+    }
+}
+
+priv fn aa_draw_rifle(mut m: Mesh, mut out: [f32], g: Gun, c: GunCols, detail: bool) {
+    // Stock + butt pad. The stock ends near the shoulder, ~0.8 m behind the
+    // muzzle, so the back view reads as a rifle tucked to the right side.
+    aa_set_mat(mut m, 2.0)
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.64, 0.0, -0.012, 0.14, 0.030, 0.050, 0.012, c.metal, c.steel)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.64, 0.0, -0.012, 0.14, 0.030, 0.050, c.metal, c.steel)
+    }
+    aa_set_mat(mut m, 8.0)
+    aa_gun_box(mut m, mut out, g, -0.80, 0.0, -0.012, 0.018, 0.033, 0.056, c.dark, c.dark)
+
+    // Receiver.
+    aa_set_mat(mut m, 2.0)
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.35, 0.0, 0.005, 0.15, 0.034, 0.058, 0.012, c.metal, c.steel)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.35, 0.0, 0.005, 0.15, 0.034, 0.058, c.metal, c.steel)
+    }
+
+    // Handguard with wood accent panels.
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.13, 0.0, 0.0, 0.095, 0.038, 0.045, 0.010, c.metal, c.metal)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.13, 0.0, 0.0, 0.095, 0.038, 0.045, c.metal, c.metal)
+    }
+    aa_set_mat(mut m, 1.0)
+    aa_gun_box(mut m, mut out, g, -0.13, 0.0, 0.044, 0.075, 0.030, 0.010, c.wood, c.wood)
+    if detail {
+        aa_gun_box(mut m, mut out, g, -0.13, 0.039, -0.006, 0.075, 0.008, 0.028, c.wood, c.wood)
+        aa_gun_box(mut m, mut out, g, -0.13, -0.039, -0.006, 0.075, 0.008, 0.028, c.wood, c.wood)
+    }
+
+    // Barrel + muzzle brake prisms.
+    aa_set_mat(mut m, 2.0)
+    let sides: u64 = if detail { 8 } else { 6 }
+    aa_gun_prism(mut m, mut out, g, -0.10, 0.0, 0.004, -0.038, 0.0, 0.004, 0.019, 0.019, sides, c.steel, c.metal)
+    aa_gun_prism(mut m, mut out, g, -0.045, 0.0, 0.004, 0.0, 0.0, 0.004, 0.030, 0.027, sides, c.metal, c.metal)
+
+    // Top rail and sights.
+    aa_gun_box(mut m, mut out, g, -0.36, 0.0, 0.063, 0.11, 0.014, 0.010, c.steel, c.steel)
+    aa_gun_box(mut m, mut out, g, -0.455, 0.0, 0.070, 0.020, 0.018, 0.018, c.metal, c.steel)
+    aa_gun_box(mut m, mut out, g, -0.085, 0.0, 0.064, 0.010, 0.010, 0.030, c.metal, c.steel)
+
+    // Angled magazine.
+    let mag_c = aa_gp(g, -0.28, 0.0, -0.135)
+    let mag_dir = normalize(add(scale(g.dir, 0.30), scale(g.up, -1.0)))
+    let mbx = scale(g.rt, 0.026)
+    let mby = scale(mag_dir, 0.095)
+    let mbz = scale(normalize(cross(mbx, mby)), 0.024)
+    if detail {
+        bevel_box(mut m, mut out, mag_c, mbx, mby, mbz, 0.006, c.metal, c.steel)
+    } else {
+        aa_obox(mut m, mut out, mag_c, mbx, mby, mbz, c.metal, c.steel)
+    }
+
+    // Pistol grip.
+    aa_set_mat(mut m, 8.0)
+    let gd = normalize(add(scale(g.up, -1.0), scale(g.dir, -0.35)))
+    let gbx = scale(g.rt, 0.025)
+    let gby = scale(gd, 0.065)
+    let gbz = scale(normalize(cross(gbx, gby)), 0.032)
+    aa_obox(mut m, mut out, aa_gp(g, -0.46, 0.0, -0.075), gbx, gby, gbz, c.dark, c.dark)
+
+    // Trigger guard.
+    aa_gun_box(mut m, mut out, g, -0.36, 0.0, -0.055, 0.050, 0.012, 0.012, c.dark, c.dark)
+}
+
+priv fn aa_draw_pistol(mut m: Mesh, mut out: [f32], g: Gun, c: GunCols, detail: bool) {
+    aa_set_mat(mut m, 2.0)
+    // Slide.
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.15, 0.0, 0.015, 0.13, 0.028, 0.032, 0.008, c.metal, c.steel)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.15, 0.0, 0.015, 0.13, 0.028, 0.032, c.metal, c.steel)
+    }
+    // Frame / dust cover.
+    aa_gun_box(mut m, mut out, g, -0.16, 0.0, -0.025, 0.11, 0.024, 0.020, c.metal, c.metal)
+    // Barrel.
+    aa_gun_prism(mut m, mut out, g, -0.04, 0.0, 0.012, 0.0, 0.0, 0.012, 0.016, 0.015, 6, c.steel, c.metal)
+    if detail {
+        aa_gun_box(mut m, mut out, g, -0.02, 0.0, 0.050, 0.010, 0.006, 0.008, c.steel, c.steel)
+    }
+
+    // Angled grip.
+    aa_set_mat(mut m, 8.0)
+    let gd = normalize(add(scale(g.up, -1.0), scale(g.dir, -0.28)))
+    let gbx = scale(g.rt, 0.024)
+    let gby = scale(gd, 0.078)
+    let gbz = scale(normalize(cross(gbx, gby)), 0.030)
+    let gc = aa_gp(g, -0.255, 0.0, -0.075)
+    if detail {
+        bevel_box(mut m, mut out, gc, gbx, gby, gbz, 0.006, c.dark, c.dark)
+    } else {
+        aa_obox(mut m, mut out, gc, gbx, gby, gbz, c.dark, c.dark)
+    }
+    // Trigger guard.
+    aa_gun_box(mut m, mut out, g, -0.19, 0.0, -0.055, 0.045, 0.010, 0.010, c.dark, c.dark)
+}
+
+priv fn aa_draw_shotgun(mut m: Mesh, mut out: [f32], g: Gun, c: GunCols, detail: bool) {
+    aa_set_mat(mut m, 2.0)
+    let sides: u64 = if detail { 8 } else { 6 }
+    // Barrel (upper) and magazine tube (lower).
+    aa_gun_prism(mut m, mut out, g, -0.42, 0.0, 0.025, 0.0, 0.0, 0.025, 0.022, 0.021, sides, c.steel, c.metal)
+    aa_gun_prism(mut m, mut out, g, -0.66, 0.0, -0.006, -0.36, 0.0, -0.006, 0.020, 0.020, sides, c.metal, c.metal)
+    // Barrel band / clamp.
+    aa_gun_box(mut m, mut out, g, -0.39, 0.0, 0.010, 0.020, 0.032, 0.045, c.metal, c.steel)
+    // Receiver.
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.50, 0.0, 0.0, 0.11, 0.032, 0.048, 0.010, c.metal, c.steel)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.50, 0.0, 0.0, 0.11, 0.032, 0.048, c.metal, c.steel)
+    }
+    // Wood stock + butt pad.
+    aa_set_mat(mut m, 1.0)
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.74, 0.0, -0.015, 0.14, 0.034, 0.055, 0.012, c.wood, c.wood)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.74, 0.0, -0.015, 0.14, 0.034, 0.055, c.wood, c.wood)
+    }
+    aa_set_mat(mut m, 8.0)
+    aa_gun_box(mut m, mut out, g, -0.89, 0.0, -0.015, 0.016, 0.036, 0.060, c.dark, c.dark)
+
+    // Wood pump fore-end.
+    aa_set_mat(mut m, 1.0)
+    if detail {
+        aa_gun_bevel(mut m, mut out, g, -0.22, 0.0, -0.012, 0.095, 0.038, 0.040, 0.012, c.wood, c.wood)
+    } else {
+        aa_gun_box(mut m, mut out, g, -0.22, 0.0, -0.012, 0.095, 0.038, 0.040, c.wood, c.wood)
+    }
+    // Trigger guard + bead sight.
+    aa_set_mat(mut m, 8.0)
+    aa_gun_box(mut m, mut out, g, -0.50, 0.0, -0.065, 0.045, 0.012, 0.012, c.dark, c.dark)
+    aa_set_mat(mut m, 2.0)
+    aa_gun_box(mut m, mut out, g, -0.03, 0.0, 0.055, 0.008, 0.008, 0.010, c.steel, c.steel)
+}
+
+priv fn aa_draw_gun(mut m: Mesh, mut out: [f32], kind: u32, g: Gun, c: GunCols, detail: bool) {
+    if kind == PISTOL {
+        aa_draw_pistol(mut m, mut out, g, c, detail)
+    } else if kind == SHOTGUN {
+        aa_draw_shotgun(mut m, mut out, g, c, detail)
+    } else {
+        aa_draw_rifle(mut m, mut out, g, c, detail)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Legs + arms
+// ---------------------------------------------------------------------------
+
+// Two-bone IK in local frame coordinates, knee bending toward +fwd (local z).
+priv fn aa_leg_ik(hip: V3, ankle_target: V3, thigh: f32, shin: f32) -> (V3, V3) {
+    let to = sub(ankle_target, hip)
+    let raw = length(to)
+    let max_len = thigh + shin
+    if raw < 0.000001 {
+        return (add(hip, v3(0.0, 0.0 - thigh, 0.0)), add(hip, v3(0.0, 0.0 - max_len, 0.0)))
+    }
+    let dist = std.f32.min(raw, max_len)
+    let u = scale(to, 1.0 / raw)
+    let along = (thigh * thigh - shin * shin + dist * dist) / (2.0 * dist)
+    let bend = std.f32.sqrt(std.f32.max(thigh * thigh - along * along, 0.0))
+    let f = v3(0.0, 0.0, 1.0)
+    let proj = sub(f, scale(u, dot(f, u)))
+    let kink = if length(proj) > 0.00001 { normalize(proj) } else { v3(0.0, 1.0, 0.0) }
+    let knee = add(hip, add(scale(u, along), scale(kink, bend)))
+    let end = add(hip, scale(u, dist))
+    (knee, end)
+}
+
+priv fn aa_draw_leg(
+    mut m: Mesh,
+    mut out: [f32],
+    f: AFrame,
+    hip_local: V3,
+    knee_local: V3,
+    ankle_local: V3,
+    trousers: V3,
+    trousers_dark: V3,
+    boot: V3,
+    boot_dark: V3,
+    pad_color: V3,
+    sides: u64,
+    with_pad: bool,
+    bevel_boot: bool,
+) {
+    let hip = af_pt(f, hip_local.x, hip_local.y, hip_local.z)
+    let knee = af_pt(f, knee_local.x, knee_local.y, knee_local.z)
+    let ankle = af_pt(f, ankle_local.x, ankle_local.y, ankle_local.z)
+    aa_set_mat(mut m, 5.0)
+    aa_limb(mut m, mut out, hip, knee, 0.088, 0.066, sides, trousers, trousers_dark)
+    aa_limb(mut m, mut out, knee, ankle, 0.064, 0.045, sides, trousers_dark, aa_scale_col(trousers_dark, 0.86))
+    if with_pad {
+        aa_set_mat(mut m, 8.0)
+        icosa(mut m, mut out, knee, 0.068, 0.075, 0.072, 0.0, pad_color)
+    }
+    aa_set_mat(mut m, 5.0)
+    if bevel_boot {
+        aa_fbevel(mut m, mut out, f, ankle_local.x, ankle_local.y - 0.005, ankle_local.z + 0.045, 0.060, 0.058, 0.115, 0.024, boot, boot_dark)
+        aa_fbox(mut m, mut out, f, ankle_local.x, ankle_local.y + 0.045, ankle_local.z - 0.015, 0.052, 0.055, 0.058, boot_dark, boot)
+    } else {
+        aa_fbox(mut m, mut out, f, ankle_local.x, ankle_local.y - 0.005, ankle_local.z + 0.045, 0.060, 0.058, 0.115, boot, boot_dark)
+    }
+}
+
+priv fn aa_arm_elbow(shoulder: V3, hand: V3, pole: V3) -> V3 {
+    let d = sub(hand, shoulder)
+    let raw = length(d)
+    if raw < 0.001 { return add(shoulder, scale(pole, 0.12)) }
+    let u = scale(d, 1.0 / raw)
+    let half = 0.285
+    let along = raw * 0.5
+    let bend = if raw < half * 2.0 - 0.01 {
+        std.f32.sqrt(std.f32.max(half * half - along * along, 0.0))
+    } else {
+        0.0
+    }
+    let p = sub(pole, scale(u, dot(pole, u)))
+    let pn = if length(p) > 0.001 { normalize(p) } else { v3(0.0, 0.0, 0.0) }
+    add(add(shoulder, scale(u, along)), scale(pn, bend))
+}
+
+priv fn aa_draw_arm(
+    mut m: Mesh,
+    mut out: [f32],
+    f: AFrame,
+    shoulder_local: V3,
+    hand_world: V3,
+    pole_world: V3,
+    jacket: V3,
+    jacket_dark: V3,
+    glove: V3,
+    pad_color: V3,
+    sides: u64,
+    with_pad: bool,
+) {
+    let shoulder0 = af_pt(f, shoulder_local.x, shoulder_local.y, shoulder_local.z)
+    // Clamp reach by letting the shoulder girdle slide slightly toward a far
+    // hand (the support arm reaching across to the weapon) instead of drawing
+    // an unrealistically long arm.
+    let to_hand = sub(hand_world, shoulder0)
+    let raw = length(to_hand)
+    let reach_cap: f32 = 0.60
+    let shoulder = if raw > reach_cap {
+        let shift = std.f32.min(raw - reach_cap, 0.16)
+        add(shoulder0, scale(to_hand, shift / raw))
+    } else {
+        shoulder0
+    }
+    let elbow = aa_arm_elbow(shoulder, hand_world, pole_world)
+    aa_set_mat(mut m, 5.0)
+    aa_limb(mut m, mut out, shoulder, elbow, 0.074, 0.060, sides, jacket, jacket)
+    aa_limb(mut m, mut out, elbow, hand_world, 0.059, 0.045, sides, jacket, jacket_dark)
+    if with_pad {
+        aa_set_mat(mut m, 8.0)
+        icosa(mut m, mut out, elbow, 0.062, 0.066, 0.062, 0.0, pad_color)
+    }
+    aa_set_mat(mut m, 5.0)
+    icosa(mut m, mut out, hand_world, 0.054, 0.060, 0.054, 0.0, glove)
+}
+
+// ---------------------------------------------------------------------------
+// Player palette, body, climb pose
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct PlayerPal {
+    jacket: V3
+    jacket_dark: V3
+    jacket_light: V3
+    trousers: V3
+    trousers_dark: V3
+    boot: V3
+    boot_dark: V3
+    glove: V3
+    belt: V3
+    dark: V3
+    pack: V3
+    pack_dark: V3
+    accent: V3
+    skin: V3
+    skin_dark: V3
+    hair: V3
+    metal: V3
+    steel: V3
+    wood: V3
+}
+
+priv fn aa_player_palette() -> PlayerPal {
+    let jacket = v3(0.66, 0.32, 0.14)
+    let skin = v3(0.78, 0.58, 0.43)
+    PlayerPal {
+        jacket: jacket,
+        jacket_dark: v3(0.44, 0.19, 0.08),
+        jacket_light: v3(0.78, 0.44, 0.20),
+        trousers: v3(0.16, 0.19, 0.27),
+        trousers_dark: v3(0.11, 0.13, 0.19),
+        boot: v3(0.09, 0.08, 0.07),
+        boot_dark: v3(0.065, 0.058, 0.05),
+        glove: v3(0.09, 0.08, 0.07),
+        belt: v3(0.09, 0.08, 0.07),
+        dark: v3(0.10, 0.085, 0.07),
+        pack: v3(0.30, 0.34, 0.24),
+        pack_dark: v3(0.21, 0.24, 0.17),
+        accent: v3(0.80, 0.38, 0.12),
+        skin: skin,
+        skin_dark: aa_scale_col(skin, 0.84),
+        hair: v3(0.16, 0.11, 0.08),
+        metal: v3(0.11, 0.12, 0.14),
+        steel: v3(0.25, 0.27, 0.30),
+        wood: v3(0.44, 0.26, 0.13),
+    }
+}
+
+priv fn aa_player_core(mut m: Mesh, mut out: [f32], body: AFrame, pal: PlayerPal) {
+    // Belt, buckle and right-hip holster/pouch.
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, body, 0.0, 0.945, 0.0, 0.190, 0.035, 0.125, pal.belt, aa_scale_col(pal.belt, 1.3))
+    aa_fbox(mut m, mut out, body, 0.215, 0.90, 0.015, 0.038, 0.070, 0.052, pal.dark, aa_scale_col(pal.dark, 1.25))
+    aa_fbox(mut m, mut out, body, 0.215, 0.975, 0.015, 0.041, 0.014, 0.056, pal.belt, pal.belt)
+    aa_set_mat(mut m, 2.0)
+    aa_fbox(mut m, mut out, body, 0.0, 0.945, 0.136, 0.032, 0.026, 0.012, pal.steel, pal.steel)
+
+    // Field jacket torso: hem, lower panel, waist, chest, shoulder line, collar.
+    aa_set_mat(mut m, 5.0)
+    let torso: [Ring; 6] = [
+        Ring { y: 0.910, hw: 0.190, hd: 0.118, cut: 0.055, color: pal.jacket_dark },
+        Ring { y: 0.975, hw: 0.185, hd: 0.118, cut: 0.056, color: pal.jacket_dark },
+        Ring { y: 1.100, hw: 0.168, hd: 0.108, cut: 0.050, color: pal.jacket },
+        Ring { y: 1.270, hw: 0.194, hd: 0.124, cut: 0.060, color: pal.jacket },
+        Ring { y: 1.420, hw: 0.234, hd: 0.136, cut: 0.070, color: pal.jacket_light },
+        Ring { y: 1.505, hw: 0.146, hd: 0.108, cut: 0.048, color: pal.jacket_dark },
+    ]
+    loft(mut m, mut out, body.origin, body.right, body.fwd, body.up, torso)
+
+    // Front harness straps.
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, body, 0.082, 1.27, 0.130, 0.019, 0.135, 0.014, pal.dark, pal.dark)
+    aa_fbox(mut m, mut out, body, -0.082, 1.27, 0.130, 0.019, 0.135, 0.014, pal.dark, pal.dark)
+
+    // Lighter shoulder facets.
+    aa_set_mat(mut m, 5.0)
+    aa_fico(mut m, mut out, body, 0.246, 1.445, 0.0, 0.084, 0.062, 0.094, pal.jacket_light)
+    aa_fico(mut m, mut out, body, -0.246, 1.445, 0.0, 0.084, 0.062, 0.094, pal.jacket_light)
+
+    // Backpack: rounded trapezoid loft offset behind the back.
+    let pack_origin = af_pt(body, 0.0, 0.0, -0.155)
+    let pack: [Ring; 5] = [
+        Ring { y: 1.065, hw: 0.125, hd: 0.062, cut: 0.030, color: pal.pack_dark },
+        Ring { y: 1.140, hw: 0.160, hd: 0.084, cut: 0.040, color: pal.pack },
+        Ring { y: 1.310, hw: 0.166, hd: 0.092, cut: 0.046, color: pal.pack },
+        Ring { y: 1.440, hw: 0.150, hd: 0.078, cut: 0.045, color: pal.pack },
+        Ring { y: 1.505, hw: 0.104, hd: 0.055, cut: 0.034, color: pal.pack_dark },
+    ]
+    aa_set_mat(mut m, 5.0)
+    loft(mut m, mut out, pack_origin, body.right, body.fwd, body.up, pack)
+
+    // Orange sleeping-mat roll across the pack top.
+    let roll_a = af_pt(body, -0.150, 1.538, -0.168)
+    let roll_b = af_pt(body, 0.150, 1.538, -0.168)
+    aa_limb(mut m, mut out, roll_a, roll_b, 0.043, 0.043, 8, pal.accent, aa_scale_col(pal.accent, 0.86))
+    // Dark pack straps (vertical on the pack, over the shoulders).
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, body, 0.080, 1.30, -0.249, 0.022, 0.185, 0.012, pal.pack_dark, pal.pack_dark)
+    aa_fbox(mut m, mut out, body, -0.080, 1.30, -0.249, 0.022, 0.185, 0.012, pal.pack_dark, pal.pack_dark)
+    aa_fbox(mut m, mut out, body, 0.116, 1.492, -0.030, 0.026, 0.018, 0.112, pal.pack_dark, pal.pack_dark)
+    aa_fbox(mut m, mut out, body, -0.116, 1.492, -0.030, 0.026, 0.018, 0.112, pal.pack_dark, pal.pack_dark)
+    // Small side pouch on the left of the pack.
+    aa_set_mat(mut m, 5.0)
+    aa_fbox(mut m, mut out, body, -0.185, 1.19, -0.155, 0.034, 0.062, 0.060, pal.pack_dark, pal.pack)
+
+    // Neck.
+    aa_set_mat(mut m, 6.0)
+    let n0 = af_pt(body, 0.0, 1.485, 0.005)
+    let n1 = af_pt(body, 0.0, 1.585, 0.012)
+    aa_limb(mut m, mut out, n0, n1, 0.056, 0.050, 6, pal.skin_dark, pal.skin)
+
+    // Head: jaw narrower than cranium.
+    let head: [Ring; 5] = [
+        Ring { y: 1.565, hw: 0.052, hd: 0.056, cut: 0.020, color: pal.skin_dark },
+        Ring { y: 1.625, hw: 0.076, hd: 0.082, cut: 0.026, color: pal.skin },
+        Ring { y: 1.715, hw: 0.090, hd: 0.098, cut: 0.032, color: pal.skin },
+        Ring { y: 1.785, hw: 0.082, hd: 0.088, cut: 0.034, color: pal.skin_dark },
+        Ring { y: 1.815, hw: 0.048, hd: 0.052, cut: 0.020, color: pal.skin_dark },
+    ]
+    loft(mut m, mut out, body.origin, body.right, body.fwd, body.up, head)
+    // Nose, brow and ears.
+    aa_fbox(mut m, mut out, body, 0.0, 1.675, 0.104, 0.015, 0.032, 0.022, pal.skin, pal.skin_dark)
+    aa_fbox(mut m, mut out, body, 0.0, 1.725, 0.094, 0.060, 0.011, 0.016, pal.skin_dark, pal.skin_dark)
+    aa_fbox(mut m, mut out, body, 0.092, 1.680, 0.0, 0.012, 0.028, 0.020, pal.skin_dark, pal.skin_dark)
+    aa_fbox(mut m, mut out, body, -0.092, 1.680, 0.0, 0.012, 0.028, 0.020, pal.skin_dark, pal.skin_dark)
+
+    // Hair cap (faceted icosa shifted back off the face) + nape.
+    aa_set_mat(mut m, 5.0)
+    aa_fico(mut m, mut out, body, 0.0, 1.755, -0.028, 0.098, 0.085, 0.105, pal.hair)
+    aa_fbox(mut m, mut out, body, 0.0, 1.685, -0.083, 0.074, 0.055, 0.022, pal.hair, pal.hair)
+    // Earpiece / headset.
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, body, -0.094, 1.690, 0.005, 0.014, 0.026, 0.030, pal.dark, pal.dark)
+}
+
+@derive(Copy)
+priv struct ActPose {
+    hand_r: V3
+    hand_l: V3
+    knee_r: V3
+    ankle_r: V3
+    knee_l: V3
+    ankle_l: V3
+}
+
+priv fn aa_pose_lerp(a: ActPose, b: ActPose, t: f32) -> ActPose {
+    ActPose {
+        hand_r: lerp(a.hand_r, b.hand_r, t),
+        hand_l: lerp(a.hand_l, b.hand_l, t),
+        knee_r: lerp(a.knee_r, b.knee_r, t),
+        ankle_r: lerp(a.ankle_r, b.ankle_r, t),
+        knee_l: lerp(a.knee_l, b.knee_l, t),
+        ankle_l: lerp(a.ankle_l, b.ankle_l, t),
+    }
+}
+
+priv fn aa_smooth01(u: f32) -> f32 {
+    std.f32.smoothstep(0.0, 1.0, clampf(u, 0.0, 1.0))
+}
+
+priv fn aa_stand_pose() -> ActPose {
+    ActPose {
+        hand_r: v3(0.34, 1.08, 0.04),
+        hand_l: v3(0.0 - 0.34, 1.08, 0.04),
+        knee_r: v3(0.12, 0.50, 0.0),
+        ankle_r: v3(0.12, 0.06, 0.0),
+        knee_l: v3(0.0 - 0.12, 0.50, 0.0),
+        ankle_l: v3(0.0 - 0.12, 0.06, 0.0),
+    }
+}
+
+priv fn aa_hang_pose(reach_y: f32, reach_f: f32) -> ActPose {
+    ActPose {
+        hand_r: v3(0.27, reach_y, reach_f),
+        hand_l: v3(0.0 - 0.27, reach_y + 0.04, reach_f),
+        knee_r: v3(0.17, 0.74, 0.18),
+        ankle_r: v3(0.13, 0.40, 0.05),
+        knee_l: v3(0.0 - 0.17, 0.72, 0.17),
+        ankle_l: v3(0.0 - 0.13, 0.37, 0.04),
+    }
+}
+
+priv fn aa_ladder_pose(phase: f32) -> ActPose {
+    let s = std.f32.sin(phase)
+    let step = 0.18 * s
+    let reach = 0.26 * s
+    let ankle_r = 0.34 - step
+    let ankle_l = 0.34 + step
+    ActPose {
+        hand_r: v3(0.19, 1.70 + reach, 0.26),
+        hand_l: v3(0.0 - 0.19, 1.70 - reach, 0.26),
+        knee_r: v3(0.17, (0.94 + ankle_r) * 0.5 + 0.02, 0.04),
+        ankle_r: v3(0.13, ankle_r, 0.13),
+        knee_l: v3(0.0 - 0.17, (0.94 + ankle_l) * 0.5 + 0.02, 0.04),
+        ankle_l: v3(0.0 - 0.13, ankle_l, 0.13),
+    }
+}
+
+priv fn aa_climb_pose(s: State) -> ActPose {
+    let c = s.climb
+    let p = s.player
+    let still = aa_stand_pose()
+    if c.mode == CLIMB_LADDER {
+        return aa_ladder_pose(p.walk_phase)
+    }
+    if c.mode == CLIMB_MOUNT {
+        let edge = aa_hang_pose(0.92, 0.24)
+        if c.t < AA_MOUNT_EDGE {
+            return aa_pose_lerp(still, edge, aa_smooth01(c.t / AA_MOUNT_EDGE))
+        }
+        return aa_pose_lerp(edge, aa_ladder_pose(p.walk_phase), aa_smooth01((c.t - AA_MOUNT_EDGE) / (1.0 - AA_MOUNT_EDGE)))
+    }
+    // CLIMB_SCRAMBLE: hands on the lip while rising, then step over the top.
+    let n = normalize(v3(c.normal.x, 0.0, c.normal.z))
+    let face = add(c.to, scale(n, AA_CLIMB_LAND_IN))
+    let out = dot(sub(p.pos, face), n)
+    let reach_f = clampf(out - 0.06, 0.08, 0.24)
+    if c.t < AA_CLIMB_LIP {
+        let ledge = c.to.y - p.pos.y
+        let reach_y = clampf(ledge + 0.05, 0.55, 1.98)
+        return aa_hang_pose(reach_y, reach_f)
+    }
+    let lip = aa_hang_pose(0.55, reach_f)
+    let k = aa_smooth01((c.t - AA_CLIMB_LIP) / (1.0 - AA_CLIMB_LIP))
+    let pose = aa_pose_lerp(lip, still, k)
+    let arc = std.f32.sin(std.f32.PI * k)
+    pose.knee_l = add(pose.knee_l, v3(0.0, 0.05 * arc, 0.10 * arc))
+    pose.ankle_l = add(pose.ankle_l, v3(0.0, 0.16 * arc, 0.18 * arc))
+    pose.hand_r = add(pose.hand_r, v3(0.06 * arc, 0.0, 0.0))
+    pose.hand_l = add(pose.hand_l, v3(0.0 - 0.06 * arc, 0.0, 0.0))
+    pose
+}
+
+priv fn aa_player_leg_standing(
+    mut m: Mesh,
+    mut out: [f32],
+    ground: AFrame,
+    x: f32,
+    drop: f32,
+    ct: f32,
+    angle: f32,
+    stride: f32,
+    pal: PlayerPal,
+) {
+    let hip = v3(x, 0.94 - drop, 0.0)
+    let stand_ankle = v3(x, hip.y - AA_LEG * std.f32.cos(angle), AA_LEG * std.f32.sin(angle))
+    let flat_ankle = v3(x, 0.065, stride * 0.7 - 0.02)
+    let target = lerp(stand_ankle, flat_ankle, ct)
+    let (knee, ankle) = aa_leg_ik(hip, target, AA_THIGH, AA_SHIN)
+    aa_draw_leg(
+        mut m, mut out, ground,
+        hip, knee, ankle,
+        pal.trousers, pal.trousers_dark,
+        pal.boot, pal.boot_dark,
+        pal.dark, 6, true, true,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Public player model
+// ---------------------------------------------------------------------------
+
+// Appends a low-poly player (and weapon) into the 8-float world vertex stream at float index `start`.
+// alpha is written to every vertex's component 7 (use 1.0 opaque, camera fade 0..1 in FX stream).
+// Returns the new float index after the written geometry.
+pub fn draw_player_model(s: State, mut out: [f32], start: u64, alpha: f32) -> u64 {
+    let m = aa_mesh(start, alpha, 0.0)
+    let p = s.player
+    let ct = clampf(p.crouch_t, 0.0, 1.0)
+    let drop = AA_CROUCH_DROP * ct
+    let right = right_of(p.body_yaw)
+    let fwd = forward_of(p.body_yaw, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    let ground = AFrame { origin: p.pos, right: right, up: up, fwd: fwd }
+    let body = AFrame { origin: add(p.pos, scale(up, 0.0 - drop)), right: right, up: up, fwd: fwd }
+    let pal = aa_player_palette()
+
+    if climb_active(s) {
+        let pose = aa_climb_pose(s)
+        // Legs follow the hang/ladder targets, knees tucked and feet on rungs.
+        let hip_r = v3(0.12, 0.94, 0.0)
+        let (knee_r, ankle_r) = aa_leg_ik(hip_r, pose.ankle_r, AA_THIGH, AA_SHIN)
+        let hip_l = v3(0.0 - 0.12, 0.94, 0.0)
+        let (knee_l, ankle_l) = aa_leg_ik(hip_l, pose.ankle_l, AA_THIGH, AA_SHIN)
+        aa_draw_leg(mut m, mut out, body, hip_r, knee_r, ankle_r, pal.trousers, pal.trousers_dark, pal.boot, pal.boot_dark, pal.dark, 6, true, true)
+        aa_draw_leg(mut m, mut out, body, hip_l, knee_l, ankle_l, pal.trousers, pal.trousers_dark, pal.boot, pal.boot_dark, pal.dark, 6, true, true)
+        aa_player_core(mut m, mut out, body, pal)
+        // Both arms reach forward/up; gun is stowed.
+        let hand_r = af_pt(body, pose.hand_r.x, pose.hand_r.y, pose.hand_r.z)
+        let hand_l = af_pt(body, pose.hand_l.x, pose.hand_l.y, pose.hand_l.z)
+        let pole_r = normalize(add(scale(right, 0.70), add(scale(up, -0.60), scale(fwd, 0.12))))
+        let pole_l = normalize(add(scale(right, -0.70), add(scale(up, -0.60), scale(fwd, 0.12))))
+        aa_draw_arm(mut m, mut out, body, v3(0.245, 1.435, 0.0), hand_r, pole_r, pal.jacket, pal.jacket_dark, pal.glove, pal.dark, 6, true)
+        aa_draw_arm(mut m, mut out, body, v3(-0.245, 1.435, 0.0), hand_l, pole_l, pal.jacket, pal.jacket_dark, pal.glove, pal.dark, 6, true)
+        return m.at
+    }
+
+    let walking = p.speed > 0.2
+    let swing: f32 = if walking { 0.45 * std.f32.sin(p.walk_phase) } else { 0.0 }
+    let stride: f32 = if walking { 0.26 * std.f32.sin(p.walk_phase) } else { 0.0 }
+    aa_player_leg_standing(mut m, mut out, ground, 0.11, drop, ct, swing, stride, pal)
+    aa_player_leg_standing(mut m, mut out, ground, -0.11, drop, ct, 0.0 - swing, 0.0 - stride, pal)
+
+    aa_player_core(mut m, mut out, body, pal)
+
+    // Weapon anchored on the real muzzle; switch dip copies the old draw_arms idea.
+    let dip_p = clampf(s.weapon.switch_left / AA_SWITCH_DIP_TIME, 0.0, 1.0)
+    let dip = dip_p * dip_p * (3.0 - 2.0 * dip_p)
+    let gdir = normalize(add(current_gun_dir(s), scale(up, -0.6 * dip)))
+    let tip = add(current_muzzle(s), scale(up, -0.30 * dip))
+    let g = aa_gun(tip, gdir, up)
+    let side: f32 = if s.cam.side < 0.0 { -1.0 } else { 1.0 }
+    let pose = aa_gun_pose(s.weapon.kind, g, side)
+    let cols = GunCols {
+        metal: pal.metal,
+        steel: pal.steel,
+        wood: pal.wood,
+        dark: pal.dark,
+        accent: pal.accent,
+    }
+    aa_draw_gun(mut m, mut out, s.weapon.kind, g, cols, true)
+
+    // Arms: main hand on the grip, support hand on the fore-end/pump/grip.
+    let aim_t = std.f32.smoothstep(0.0, 1.0, clampf(s.cam.aim_t, 0.0, 1.0))
+    let support_x = (0.0 - 0.245 + 0.085 * aim_t) * side
+    let support_z = 0.035 * aim_t
+    let pole_main = normalize(add(scale(right, 0.55 * side), add(scale(up, -1.0), scale(fwd, -0.15))))
+    let pole_other = normalize(add(scale(right, 0.12 * side), add(scale(up, -0.8), scale(fwd, 0.65))))
+    aa_draw_arm(
+        mut m, mut out, body,
+        v3(0.245 * side, 1.435, 0.0), pose.grip, pole_main,
+        pal.jacket, pal.jacket_dark, pal.glove, pal.dark, 6, true,
+    )
+    aa_draw_arm(
+        mut m, mut out, body,
+        v3(support_x, 1.435, support_z), pose.support, pole_other,
+        pal.jacket, pal.jacket_dark, pal.glove, pal.dark, 6, true,
+    )
+    m.at
+}
+
+// ---------------------------------------------------------------------------
+// Bots
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct BotStyle {
+    jacket: V3
+    jacket_dark: V3
+    jacket_light: V3
+    vest: V3
+    vest_light: V3
+    trousers: V3
+    trousers_dark: V3
+    boot: V3
+    boot_dark: V3
+    glove: V3
+    belt: V3
+    pack: V3
+    pack_dark: V3
+    helmet: V3
+    helmet_light: V3
+    visor: V3
+    skin: V3
+    skin_dark: V3
+    metal: V3
+    steel: V3
+    wood: V3
+}
+
+priv fn aa_bot_style(b: Bot) -> BotStyle {
+    let base_jacket = if b.kind == PISTOL {
+        v3(0.30, 0.20, 0.64)
+    } else if b.kind == SHOTGUN {
+        v3(0.78, 0.60, 0.12)
+    } else {
+        v3(0.66, 0.10, 0.10)
+    }
+    let base_visor = if b.kind == PISTOL {
+        v3(0.35, 0.72, 1.0)
+    } else if b.kind == SHOTGUN {
+        v3(1.0, 0.74, 0.16)
+    } else {
+        v3(1.0, 0.26, 0.08)
+    }
+    let flash = clampf(b.flash_t / 0.12, 0.0, 1.0) * 0.85
+    let w = aa_white()
+    let jacket = lerp(base_jacket, w, flash)
+    let skin = lerp(v3(0.70, 0.52, 0.38), w, flash)
+    BotStyle {
+        jacket: jacket,
+        jacket_dark: lerp(aa_scale_col(base_jacket, 0.60), w, flash),
+        jacket_light: lerp(lerp(base_jacket, w, 0.18), w, flash),
+        vest: lerp(v3(0.12, 0.13, 0.16), w, flash),
+        vest_light: lerp(v3(0.21, 0.23, 0.27), w, flash),
+        trousers: lerp(v3(0.14, 0.16, 0.21), w, flash),
+        trousers_dark: lerp(v3(0.095, 0.11, 0.15), w, flash),
+        boot: lerp(v3(0.085, 0.080, 0.070), w, flash),
+        boot_dark: lerp(v3(0.060, 0.056, 0.050), w, flash),
+        glove: lerp(v3(0.085, 0.080, 0.070), w, flash),
+        belt: lerp(v3(0.09, 0.085, 0.08), w, flash),
+        pack: lerp(v3(0.20, 0.23, 0.17), w, flash),
+        pack_dark: lerp(v3(0.13, 0.15, 0.12), w, flash),
+        helmet: lerp(v3(0.12, 0.13, 0.16), w, flash),
+        helmet_light: lerp(v3(0.20, 0.22, 0.26), w, flash),
+        visor: lerp(base_visor, w, flash),
+        skin: skin,
+        skin_dark: lerp(aa_scale_col(v3(0.70, 0.52, 0.38), 0.82), w, flash),
+        metal: lerp(v3(0.11, 0.12, 0.14), w, flash),
+        steel: lerp(v3(0.24, 0.26, 0.29), w, flash),
+        wood: lerp(v3(0.42, 0.25, 0.12), w, flash),
+    }
+}
+
+// Reimplemented small pose helpers (copied in spirit from legacy render.blood).
+priv fn aa_bot_roll(b: Bot, time: f32) -> f32 {
+    if !b.alive || b.stun_t <= 0.0 { return 0.0 }
+    let stun = clampf(b.stun_t / BOT_STUN, 0.0, 1.0)
+    (0.12 + 0.18 * std.f32.sin(time * 26.0)) * stun
+}
+
+priv fn aa_bot_hunch(b: Bot) -> f32 {
+    if !b.alive || b.stun_t <= 0.0 { return 0.0 }
+    clampf(b.stun_t / BOT_STUN, 0.0, 1.0) * 0.14
+}
+
+priv fn aa_bot_fall(b: Bot) -> f32 {
+    if b.alive || b.down_t <= 0.0 { return 0.0 }
+    let p = clampf(1.0 - b.down_t / 0.6, 0.0, 1.0)
+    let s = p * p * (3.0 - 2.0 * p)
+    s * std.f32.PI * 0.5 * 0.96
+}
+
+@derive(Copy)
+priv struct ABotBasis {
+    cr: f32
+    sr: f32
+    cf: f32
+    sf: f32
+    cy: f32
+    sy: f32
+}
+
+priv fn aa_bot_basis(b: Bot, time: f32) -> ABotBasis {
+    let roll = aa_bot_roll(b, time)
+    let cr = std.f32.cos(roll)
+    let sr = std.f32.sin(roll)
+    let pitch = aa_bot_fall(b) - aa_bot_hunch(b)
+    let cf = std.f32.cos(pitch)
+    let sf = std.f32.sin(pitch)
+    let cy = std.f32.cos(b.body_yaw)
+    let sy = std.f32.sin(b.body_yaw)
+    ABotBasis { cr: cr, sr: sr, cf: cf, sf: sf, cy: cy, sy: sy }
+}
+
+priv fn aa_bot_basis_rot(q: ABotBasis, v: V3) -> V3 {
+    let x1 = v.x * q.cr - v.y * q.sr
+    let y1 = v.x * q.sr + v.y * q.cr
+    let z1 = v.z
+    let y2 = y1 * q.cf + z1 * q.sf
+    let z2 = 0.0 - y1 * q.sf + z1 * q.cf
+    v3(x1 * q.cy + z2 * q.sy, y2, x1 * q.sy - z2 * q.cy)
+}
+
+priv fn aa_bot_point_q(b: Bot, q: ABotBasis, local: V3) -> V3 {
+    let pivot = v3(0.0, 0.15, 0.0)
+    let rel = sub(local, pivot)
+    add(b.pos, add(pivot, aa_bot_basis_rot(q, rel)))
+}
+
+priv fn aa_bot_frame(b: Bot, q: ABotBasis) -> AFrame {
+    AFrame {
+        origin: aa_bot_point_q(b, q, v3(0.0, 0.0, 0.0)),
+        right: aa_bot_basis_rot(q, v3(1.0, 0.0, 0.0)),
+        up: aa_bot_basis_rot(q, v3(0.0, 1.0, 0.0)),
+        fwd: aa_bot_basis_rot(q, v3(0.0, 0.0, 1.0)),
+    }
+}
+
+priv fn aa_draw_bot(mut m: Mesh, mut out: [f32], b: Bot, time: f32) {
+    let q = aa_bot_basis(b, time)
+    let bf = aa_bot_frame(b, q)
+    let st = aa_bot_style(b)
+
+    // Legs: walking swing with a small knee bend, rotating with stun/fall.
+    let swing: f32 = if b.alive && b.speed > 0.2 { 0.45 * std.f32.sin(b.walk_phase) } else { 0.0 }
+    let hip_r = v3(0.11, 0.94, 0.0)
+    let ankle_r_t = v3(0.11, hip_r.y - AA_LEG * std.f32.cos(swing), AA_LEG * std.f32.sin(swing))
+    let (knee_r, ankle_r) = aa_leg_ik(hip_r, ankle_r_t, AA_THIGH, AA_SHIN)
+    let hip_l = v3(0.0 - 0.11, 0.94, 0.0)
+    let ankle_l_t = v3(0.0 - 0.11, hip_l.y - AA_LEG * std.f32.cos(swing), 0.0 - AA_LEG * std.f32.sin(swing))
+    let (knee_l, ankle_l) = aa_leg_ik(hip_l, ankle_l_t, AA_THIGH, AA_SHIN)
+    aa_draw_leg(mut m, mut out, bf, hip_r, knee_r, ankle_r, st.trousers, st.trousers_dark, st.boot, st.boot_dark, st.belt, 5, false, false)
+    aa_draw_leg(mut m, mut out, bf, hip_l, knee_l, ankle_l, st.trousers, st.trousers_dark, st.boot, st.boot_dark, st.belt, 5, false, false)
+
+    // Hips and belt.
+    aa_set_mat(mut m, 5.0)
+    aa_fbox(mut m, mut out, bf, 0.0, 0.93, 0.0, 0.170, 0.055, 0.105, st.trousers_dark, st.trousers_dark)
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, bf, 0.0, 0.965, 0.0, 0.185, 0.028, 0.115, st.belt, aa_scale_col(st.belt, 1.25))
+
+    // Torso loft in the weapon colour with darker lower panels.
+    aa_set_mat(mut m, 5.0)
+    let torso: [Ring; 5] = [
+        Ring { y: 0.940, hw: 0.175, hd: 0.108, cut: 0.050, color: st.jacket_dark },
+        Ring { y: 1.080, hw: 0.168, hd: 0.108, cut: 0.050, color: st.jacket },
+        Ring { y: 1.270, hw: 0.192, hd: 0.122, cut: 0.060, color: st.jacket },
+        Ring { y: 1.420, hw: 0.230, hd: 0.132, cut: 0.068, color: st.jacket_light },
+        Ring { y: 1.500, hw: 0.150, hd: 0.105, cut: 0.048, color: st.jacket_dark },
+    ]
+    loft(mut m, mut out, bf.origin, bf.right, bf.fwd, bf.up, torso)
+
+    // Dark plate carrier: front/back plates and magazine pouches.
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, bf, 0.0, 1.27, 0.128, 0.145, 0.155, 0.024, st.vest, st.vest_light)
+    aa_fbox(mut m, mut out, bf, 0.0, 1.27, -0.128, 0.145, 0.155, 0.024, st.vest, st.vest_light)
+    aa_fbox(mut m, mut out, bf, 0.085, 1.16, 0.158, 0.026, 0.052, 0.020, st.vest_light, st.vest)
+    aa_fbox(mut m, mut out, bf, 0.0, 1.16, 0.158, 0.026, 0.052, 0.020, st.vest_light, st.vest)
+    aa_fbox(mut m, mut out, bf, -0.085, 1.16, 0.158, 0.026, 0.052, 0.020, st.vest_light, st.vest)
+
+    // Charcoal/olive pack and radio.
+    let pack_origin = af_pt(bf, 0.0, 0.0, -0.145)
+    let pack: [Ring; 3] = [
+        Ring { y: 1.070, hw: 0.115, hd: 0.055, cut: 0.028, color: st.pack_dark },
+        Ring { y: 1.190, hw: 0.145, hd: 0.075, cut: 0.038, color: st.pack },
+        Ring { y: 1.420, hw: 0.130, hd: 0.068, cut: 0.040, color: st.pack_dark },
+    ]
+    aa_set_mat(mut m, 5.0)
+    loft(mut m, mut out, pack_origin, bf.right, bf.fwd, bf.up, pack)
+    aa_set_mat(mut m, 8.0)
+    aa_fbox(mut m, mut out, bf, 0.105, 1.445, -0.170, 0.032, 0.060, 0.032, st.vest, st.vest_light)
+    aa_fbox(mut m, mut out, bf, 0.120, 1.600, -0.170, 0.006, 0.110, 0.006, st.belt, st.belt)
+
+    // Neck and visible jaw under the helmet.
+    aa_set_mat(mut m, 6.0)
+    let n0 = af_pt(bf, 0.0, 1.48, 0.004)
+    let n1 = af_pt(bf, 0.0, 1.59, 0.010)
+    aa_limb(mut m, mut out, n0, n1, 0.052, 0.046, 6, st.skin_dark, st.skin)
+    aa_fbox(mut m, mut out, bf, 0.0, 1.635, 0.035, 0.068, 0.055, 0.075, st.skin_dark, st.skin)
+
+    // Faceted helmet loft.
+    aa_set_mat(mut m, 8.0)
+    let helmet: [Ring; 4] = [
+        Ring { y: 1.665, hw: 0.094, hd: 0.105, cut: 0.035, color: st.helmet },
+        Ring { y: 1.705, hw: 0.108, hd: 0.115, cut: 0.040, color: st.helmet_light },
+        Ring { y: 1.790, hw: 0.100, hd: 0.108, cut: 0.042, color: st.helmet },
+        Ring { y: 1.835, hw: 0.055, hd: 0.062, cut: 0.024, color: st.helmet_light },
+    ]
+    loft(mut m, mut out, bf.origin, bf.right, bf.fwd, bf.up, helmet)
+
+    // Emissive wraparound visor/goggle band (blooms).
+    aa_set_mat(mut m, 7.0)
+    aa_fbox(mut m, mut out, bf, 0.0, 1.725, 0.112, 0.098, 0.030, 0.022, st.visor, st.visor)
+    aa_fbox(mut m, mut out, bf, 0.102, 1.725, 0.035, 0.018, 0.026, 0.070, st.visor, st.visor)
+    aa_fbox(mut m, mut out, bf, -0.102, 1.725, 0.035, 0.018, 0.026, 0.070, st.visor, st.visor)
+
+    // Shoulder facets in the jacket colour.
+    aa_set_mat(mut m, 8.0)
+    aa_fico(mut m, mut out, bf, 0.245, 1.450, 0.0, 0.082, 0.070, 0.088, st.jacket_light)
+    aa_fico(mut m, mut out, bf, -0.245, 1.450, 0.0, 0.082, 0.070, 0.088, st.jacket_light)
+
+    // Arms and kind-specific weapon. Stun droops the aim and lowers the muzzle.
+    let stun: f32 = if b.alive { clampf(b.stun_t / BOT_STUN, 0.0, 1.0) } else { 0.0 }
+    let aim = v3(0.0, std.f32.sin(b.aim_pitch), std.f32.cos(b.aim_pitch))
+    let droop = v3(0.0, -0.75, 0.55)
+    let dir_local = normalize(lerp(aim, droop, 0.85 * stun))
+    let drop = 0.28 * stun
+    let base_local = if b.kind == PISTOL {
+        v3(0.20, 1.32 - drop, 0.34)
+    } else if b.kind == SHOTGUN {
+        v3(0.22, 1.32 - drop, 0.30)
+    } else {
+        v3(0.24, 1.32 - drop, 0.30)
+    }
+    let reach: f32 = if b.kind == PISTOL { 0.28 } else if b.kind == SHOTGUN { 0.62 } else { 0.52 }
+    let tip_local = add(base_local, scale(dir_local, reach))
+    let tip_world = af_pt(bf, tip_local.x, tip_local.y, tip_local.z)
+    let dir_world = normalize(af_vec(bf, dir_local))
+    let g = aa_gun(tip_world, dir_world, bf.up)
+    let pose = aa_gun_pose(b.kind, g, 1.0)
+    let cols = GunCols {
+        metal: st.metal,
+        steel: st.steel,
+        wood: st.wood,
+        dark: aa_scale_col(st.metal, 0.80),
+        accent: st.visor,
+    }
+    aa_draw_gun(mut m, mut out, b.kind, g, cols, false)
+
+    let pole_main = normalize(add(scale(bf.right, 0.55), add(scale(bf.up, -1.0), scale(bf.fwd, -0.15))))
+    let pole_other = normalize(add(scale(bf.right, 0.12), add(scale(bf.up, -0.8), scale(bf.fwd, 0.65))))
+    aa_draw_arm(
+        mut m, mut out, bf,
+        v3(0.245, 1.435, 0.0), pose.grip, pole_main,
+        st.jacket, st.jacket_dark, st.glove, st.vest, 5, false,
+    )
+    aa_draw_arm(
+        mut m, mut out, bf,
+        v3(-0.245, 1.435, 0.0), pose.support, pole_other,
+        st.jacket, st.jacket_dark, st.glove, st.vest, 5, false,
+    )
+}
+
+// Appends low-poly bots (and their weapons) starting at float index `start`. Returns new float index.
+pub fn draw_bots_model(s: State, mut out: [f32], start: u64) -> u64 {
+    let m = aa_mesh(start, 1.0, 0.0)
+    for b in s.bots {
+        if !b.alive && b.down_t <= 0.0 { continue }
+        let w = dot(sub(b.pos, s.cam.pos), s.cam.forward)
+        if w + 3.0 <= 0.0 || w - 3.0 > 250.0 { continue }
+        aa_draw_bot(mut m, mut out, b, s.time)
+    }
+    m.at
+}

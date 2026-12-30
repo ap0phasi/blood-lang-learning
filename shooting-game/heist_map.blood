@@ -13,13 +13,13 @@ priv fn heist_box(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, color: V
 /// `floor = 0` is ground (wall y 0..3.0, opening y 1.0..2.1); `floor = 1` is
 /// upper (wall y 3.2..6.2, opening y 4.2..5.3).
 @derive(Copy)
-priv struct WindowSpec {
-    axis: u32
-    floor: u32
-    a0: f32
-    a1: f32
-    b0: f32
-    b1: f32
+pub struct WindowSpec {
+    pub axis: u32
+    pub floor: u32
+    pub a0: f32
+    pub a1: f32
+    pub b0: f32
+    pub b1: f32
 }
 
 priv fn win(axis: u32, floor: u32, a0: f32, a1: f32, b0: f32, b1: f32) -> WindowSpec {
@@ -27,7 +27,7 @@ priv fn win(axis: u32, floor: u32, a0: f32, a1: f32, b0: f32, b1: f32) -> Window
 }
 
 /// Every exterior window, sorted along each wall. 15 ground + 16 upper = 31.
-priv fn heist_windows() -> Vec<WindowSpec> {
+pub fn heist_windows() -> Vec<WindowSpec> {
     let ws: Vec<WindowSpec> = []
     // Ground floor (floor = 0): 15.
     // South z 7.6..8.0.

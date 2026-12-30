@@ -1457,24 +1457,27 @@ pub fn render(s: State, aspect: f32, mut out: [f32]) -> u32 {
     (pen.at / STRIDE_F32).to_u32()
 }
 
-/// World-space stream of the static arena: floor, solids and ladders.
+/// World-space stream of the static world: floor, ladders and the art-dressed
+/// solids, trim, paint and fixtures.
 pub fn build_static_mesh(s: State, mut out: [f32]) -> u32 {
     let pen = world_pen_of(s.cam, 1.0, false)
     draw_floor(mut pen, mut out)
-    draw_solids(mut pen, mut out, s.solids)
     draw_ladders(mut pen, mut out, s.ladders)
-    (pen.at / STRIDE_F32).to_u32()
+    let after = dress_static(s, mut out, pen.at)
+    (after / STRIDE_F32).to_u32()
 }
 
 /// World-space opaque stream: targets, bots and the solid player body.
 pub fn build_opaque_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
     let pen = world_pen_of(s.cam, aspect, true)
     draw_targets(mut pen, mut out, s.targets)
-    draw_bots(mut pen, mut out, s.bots, s.time)
-    if camera_player_alpha(s) >= 0.999 {
-        draw_player(mut pen, mut out, s)
+    let after_bots = draw_bots_model(s, mut out, pen.at)
+    let after = if camera_player_alpha(s) >= 0.999 {
+        draw_player_model(s, mut out, after_bots, 1.0)
+    } else {
+        after_bots
     }
-    (pen.at / STRIDE_F32).to_u32()
+    (after / 8).to_u32()
 }
 
 /// World-space effect stream: faded body, tracers, sparks and muzzle flash.
@@ -1482,10 +1485,8 @@ pub fn build_fx_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
     let pen = world_pen_of(s.cam, aspect, true)
     let body_alpha = camera_player_alpha(s)
     if body_alpha > 0.0 && body_alpha < 1.0 {
-        let start = pen.at
-        pen.mat = 198.0
-        draw_player(mut pen, mut out, s)
-        fade_vertices(mut out, start, pen.at, body_alpha)
+        let after_player = draw_player_model(s, mut out, pen.at, body_alpha)
+        pen.at = after_player
     }
     pen.mat = 199.0
     draw_tracers(mut pen, mut out, s.tracers)
@@ -1506,3 +1507,5 @@ pub fn build_hud_mesh(s: State, aspect: f32, mut out: [f32]) -> u32 {
 }
 
 pub fn current_muzzle(s: State) -> V3 { gun_muzzle(s) }
+
+pub fn current_gun_dir(s: State) -> V3 { rifle_dir(s) }

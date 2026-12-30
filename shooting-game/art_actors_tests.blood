@@ -1,0 +1,249 @@
+namespace shooter
+
+// Tests for art_actors.blood: faceted low-poly player and bot models in the
+// GPU world streams.
+
+priv const AA_FLOATS: u64 = 200_000
+
+priv fn aa_t_finite(data: [f32], count: u64) {
+    for i in 0..count {
+        assert std.f32.is_finite(data[i])
+    }
+}
+
+priv fn aa_t_player(s: State, mut buf: Vec<f32>, alpha: f32) -> u64 {
+    draw_player_model(s, mut buf.items.slice_mut(0, AA_FLOATS), 0, alpha)
+}
+
+priv fn aa_t_bots(s: State, mut buf: Vec<f32>) -> u64 {
+    draw_bots_model(s, mut buf.items.slice_mut(0, AA_FLOATS), 0)
+}
+
+priv fn aa_t_single_bot(kind: u32, mut buf: Vec<f32>) -> u64 {
+    let s = new_state()
+    s.bots.clear()
+    s.bots.push(make_bot(0, kind, v3(0.0, 0.0, 10.0), 0))
+    aa_t_bots(s, mut buf)
+}
+
+priv fn aa_t_differs(a: [f32], b: [f32], na: u64, nb: u64) -> bool {
+    if na != nb { return true }
+    for i in 0..na {
+        if a[i] != b[i] { return true }
+    }
+    false
+}
+
+test "art actors: player model is finite, bounded and uses valid materials" {
+    let s = new_state()
+    let buf: Vec<f32> = Vec.filled(AA_FLOATS, -9.0)
+    let end = aa_t_player(s, mut buf, 1.0)
+    let verts = end / 8
+    dbg(verts)
+    assert end % 8 == 0
+    assert verts % 3 == 0
+    assert verts >= 2500 && verts < 7000
+    aa_t_finite(buf.view_of(), end)
+    let min_y: f32 = 1.0e30
+    let max_y: f32 = -1.0e30
+    for v in 0..verts {
+        let i = v * 8
+        let mat = buf[i + 3]
+        assert mat >= 0.0 && mat <= 9.0
+        assert mat == std.f32.floor(mat)
+        assert std.f32.abs(buf[i + 7] - 1.0) < 0.00001
+        let y = buf[i + 1]
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+    }
+    // Feet sit near the player's feet; the head/hair tops out near 1.84 m.
+    assert min_y > -0.12 && min_y < 0.10
+    assert max_y > 1.70 && max_y < 1.95
+    // Nothing written past the returned end.
+    assert buf[end] == -9.0
+}
+
+test "art actors: player model appends at a non-zero start with its alpha" {
+    let s = new_state()
+    let buf: Vec<f32> = Vec.filled(AA_FLOATS, -7.0)
+    let start: u64 = 48
+    let end = draw_player_model(s, mut buf.items.slice_mut(0, AA_FLOATS), start, 0.5)
+    assert end > start
+    assert end % 8 == 0
+    for i in 0..start {
+        assert buf[i] == -7.0
+    }
+    for v in start / 8..end / 8 {
+        let i = v * 8
+        assert std.f32.abs(buf[i + 7] - 0.5) < 0.00001
+        let mat = buf[i + 3]
+        assert mat >= 0.0 && mat <= 9.0
+        assert mat == std.f32.floor(mat)
+    }
+    assert buf[end] == -7.0
+}
+
+test "art actors: player silhouette differs by weapon kind" {
+    let r = new_state()
+    r.weapon.kind = RIFLE
+    let p = new_state()
+    p.weapon.kind = PISTOL
+    let g = new_state()
+    g.weapon.kind = SHOTGUN
+    let br: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let bp: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let bg: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let nr = aa_t_player(r, mut br, 1.0)
+    let np = aa_t_player(p, mut bp, 1.0)
+    let ng = aa_t_player(g, mut bg, 1.0)
+    dbg(nr / 8)
+    dbg(np / 8)
+    dbg(ng / 8)
+    assert nr > 0 && np > 0 && ng > 0
+    assert aa_t_differs(br.view_of(), bp.view_of(), nr, np)
+    assert aa_t_differs(br.view_of(), bg.view_of(), nr, ng)
+    assert aa_t_differs(bp.view_of(), bg.view_of(), np, ng)
+}
+
+test "art actors: aiming, crouch, walk and climb alter player geometry" {
+    let base = new_state()
+    let bb: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let nb = aa_t_player(base, mut bb, 1.0)
+
+    let aim = new_state()
+    aim.cam.aim_t = 1.0
+    aim.cam.pitch = 0.35
+    let ba: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let na = aa_t_player(aim, mut ba, 1.0)
+    assert aa_t_differs(bb.view_of(), ba.view_of(), nb, na)
+
+    let crouch = new_state()
+    crouch.player.crouch_t = 1.0
+    let bc: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let nc = aa_t_player(crouch, mut bc, 1.0)
+    assert aa_t_differs(bb.view_of(), bc.view_of(), nb, nc)
+
+    let walk = new_state()
+    walk.player.speed = 3.0
+    walk.player.walk_phase = 1.0
+    let bw: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let nw = aa_t_player(walk, mut bw, 1.0)
+    assert aa_t_differs(bb.view_of(), bw.view_of(), nb, nw)
+
+    let climb = new_state()
+    climb.climb.mode = CLIMB_LADDER
+    climb.climb.t = 0.3
+    climb.player.walk_phase = 0.5
+    let bcl: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let ncl = aa_t_player(climb, mut bcl, 1.0)
+    assert aa_t_differs(bb.view_of(), bcl.view_of(), nb, ncl)
+}
+
+test "art actors: faded player is the only FX stream geometry" {
+    let faded = new_state()
+    faded.cam.rig_len = 0.6
+    assert faded.weapon.flash_t <= 0.0
+    assert faded.tracers.len() == 0
+    assert faded.sparks.len() == 0
+    let alpha = camera_player_alpha(faded)
+    assert alpha > 0.0 && alpha < 1.0
+    let buf: Vec<f32> = Vec.filled(AA_FLOATS, -5.0)
+    let verts = build_fx_mesh(faded, 16.0 / 9.0, mut buf.items.slice_mut(0, AA_FLOATS))
+    dbg(verts)
+    assert verts > 100
+    assert verts % 3 == 0
+    let n = verts.to_u64()
+    aa_t_finite(buf.view_of(), n * 8)
+    for v in 0..n {
+        let i = v * 8
+        let mat = buf[i + 3]
+        // Only player geometry: material IDs 0..9, never the 198/199 FX tags.
+        assert mat >= 0.0 && mat <= 9.0
+        assert mat == std.f32.floor(mat)
+        assert std.f32.abs(buf[i + 7] - alpha) < 0.00001
+    }
+    assert buf[n * 8] == -5.0
+
+    let pinned = new_state()
+    pinned.cam.rig_len = 0.0
+    assert camera_player_alpha(pinned) == 0.0
+    let pbuf: Vec<f32> = Vec.filled(AA_FLOATS, -5.0)
+    assert build_fx_mesh(pinned, 16.0 / 9.0, mut pbuf.items.slice_mut(0, AA_FLOATS)) == 0
+    assert pbuf[0] == -5.0
+}
+
+test "art actors: PvE bots render finite bounded geometry with emissive visors" {
+    let s = new_state()
+    start_pve(mut s)
+    assert s.bots.len() == BOT_COUNT
+    let buf: Vec<f32> = Vec.filled(AA_FLOATS, -4.0)
+    let end = aa_t_bots(s, mut buf)
+    let verts = end / 8
+    dbg(verts)
+    assert end % 8 == 0
+    assert verts > 0
+    assert verts % 3 == 0
+    assert verts < 30_000
+    aa_t_finite(buf.view_of(), end)
+    let emissive: u64 = 0
+    for v in 0..verts {
+        let i = v * 8
+        let mat = buf[i + 3]
+        assert mat >= 0.0 && mat <= 9.0
+        assert mat == std.f32.floor(mat)
+        if mat == 7.0 { emissive += 1 }
+        assert std.f32.abs(buf[i + 7] - 1.0) < 0.00001
+    }
+    assert emissive > 0
+    assert buf[end] == -4.0
+}
+
+test "art actors: bot weapon kinds differ and hidden dead bots emit nothing" {
+    let br: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let bp: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let bg: Vec<f32> = Vec.filled(AA_FLOATS, 0.0)
+    let nr = aa_t_single_bot(RIFLE, mut br)
+    let np = aa_t_single_bot(PISTOL, mut bp)
+    let ng = aa_t_single_bot(SHOTGUN, mut bg)
+    dbg(nr / 8)
+    dbg(np / 8)
+    dbg(ng / 8)
+    assert nr > 0 && np > 0 && ng > 0
+    assert nr / 8 >= 1500 && nr / 8 <= 2500
+    assert np / 8 >= 1500 && np / 8 <= 2500
+    assert ng / 8 >= 1500 && ng / 8 <= 2500
+    aa_t_finite(br.view_of(), nr)
+    aa_t_finite(bp.view_of(), np)
+    aa_t_finite(bg.view_of(), ng)
+    assert aa_t_differs(br.view_of(), bp.view_of(), nr, np)
+    assert aa_t_differs(br.view_of(), bg.view_of(), nr, ng)
+    assert aa_t_differs(bp.view_of(), bg.view_of(), np, ng)
+
+    // Dead bots whose fall finished emit nothing, from any start index.
+    let dead = new_state()
+    start_pve(mut dead)
+    for i in 0..dead.bots.len() {
+        dead.bots[i].alive = false
+        dead.bots[i].down_t = 0.0
+    }
+    let dbuf: Vec<f32> = Vec.filled(AA_FLOATS, -3.0)
+    assert draw_bots_model(dead, mut dbuf.items.slice_mut(0, AA_FLOATS), 0) == 0
+    assert dbuf[0] == -3.0
+    assert draw_bots_model(dead, mut dbuf.items.slice_mut(0, AA_FLOATS), 24) == 24
+    assert dbuf[0] == -3.0
+
+    // A dead bot still in its fall (down_t > 0) is drawn.
+    let falling = new_state()
+    start_pve(mut falling)
+    falling.bots[0].alive = false
+    falling.bots[0].down_t = 0.3
+    falling.bots[1].alive = false
+    falling.bots[1].down_t = 0.0
+    falling.bots[2].alive = false
+    falling.bots[2].down_t = 0.0
+    let fbuf: Vec<f32> = Vec.filled(AA_FLOATS, -3.0)
+    let fend = draw_bots_model(falling, mut fbuf.items.slice_mut(0, AA_FLOATS), 0)
+    assert fend > 0
+    assert fend % 8 == 0
+    aa_t_finite(fbuf.view_of(), fend)
+}
